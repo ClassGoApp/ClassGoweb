@@ -248,7 +248,7 @@ var translations = {
     pasos_reservar: "Pasos para reservar una sesión de tutoría",
     paso_select_time:
       "Selecciona un horario disponible y la hora que disponga el tutor",
-    paso_click_slot: "Haz clic en el botón de reservar",
+    paso_click_slot: "Haz clic en elgit switch badiluizaga botón de reservar",
     paso_choose_type: "Elige la materia, y si tienes cupón lo puedes canjear",
     paso_confirm_booking:
       "Confirma los detalles de la reserva como ser pago qr, sube tu comprobante",
