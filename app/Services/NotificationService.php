@@ -38,8 +38,18 @@ class NotificationService
     
         $emailTemplate = array();
         $template = $this->getEmailTemplate($type, $role);
-    
+
         if (!$template) {
+            if (in_array($type, ['registration', 'emailVerification'], true)) {
+                Log::warning("⚠️ Template '{$type}' no encontrado en BD para rol '{$role}', usando plantilla de verificación de respaldo");
+                return $this->getRegistrationEmail([
+                    'subject' => 'Verifica tu cuenta en ClassGo',
+                    'greeting' => '¡Hola {userName}!',
+                    'content' => '<p>Gracias por registrarte en ClassGo. Haz clic en el siguiente botón para verificar tu correo electrónico:</p>{verificationLink}',
+                    'show_button' => false,
+                ], $data);
+            }
+
             Log::error("❌ No se encontró el template '{$type}' para el rol '{$role}'");
             return null; // Devuelve null para evitar errores más adelante
         }
