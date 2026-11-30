@@ -33,8 +33,8 @@ class RegisterService
         ]);
         $user->assignRole($request['user_role']);
 
-        // Disparar evento Registered para que Laravel envíe el correo de verificación de email
-        event(new Registered($user));
+        // El correo de verificación se envía mediante SendNotificationJob('registration', ...)
+        // Evitamos disparar Registered -> SendEmailVerificationNotification para no duplicar envíos a Outlook/Hotmail.
 
         // realiza las operaciones necesarias para los cupones
         $this->generaCupones($request, $user);

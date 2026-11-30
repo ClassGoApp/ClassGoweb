@@ -17,6 +17,9 @@ class SendNotificationJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
+    public int $tries = 3;
+    public array $backoff = [10, 60, 180];
+
     public string $template;
     public string $recipientEmail;
     public ?User $recipient;

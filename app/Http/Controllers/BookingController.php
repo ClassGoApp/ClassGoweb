@@ -429,7 +429,7 @@ class BookingController extends Controller
      * Método privado para crear la reserva, adaptado de crearReserva.
      * Usa el modelo SlotBooking (Eloquent) para consistencia.
      */
-    private function createBooking($studentId, $tutorId, $subjectId, $baseSlotId, $startAt, $endAt, $sessionFee, $metaData = [], $couponId = null, $couponCode = null, $discountPct = 0, $basePrice = 0, $finalPrice = 0, $isFree = false)
+    private function createBooking($studentId, $tutorId, $subjectId, $baseSlotId, $startAt, $endAt, $sessionFee, $metaData = [], $couponId = null, $couponCode = null, $discountPct = 0, $basePrice = 0, $finalPrice = 0, $isFree = false, bool $dispatchNotification = true)
     {
         // Crear la reserva usando el modelo (inspirado en crearReserva)
         $booking = new SlotBooking();
@@ -451,16 +451,21 @@ class BookingController extends Controller
 
         $booking->save();  // Guardar con Eloquent
 
-        // Enviar notificación (inspirado en crearReserva)
-        try {
-            $notificationService = app(BookingNotificationService::class);
-            $notificationService->handleStatusChangeNotification($booking, '', $booking->status);
-        } catch (\Throwable $e) {
-            Log::error('Notification error: ' . $e->getMessage());
-            // No fallar la reserva por error en notificación
+        if ($dispatchNotification) {
+            $this->dispatchBookingStatusNotification($booking);
         }
 
         return $booking;
+    }
+
+    private function dispatchBookingStatusNotification(SlotBooking $booking): void
+    {
+        try {
+            $notificationService = app(BookingNotificationService::class);
+            $notificationService->handleStatusChangeNotification($booking, '', (string) $booking->status);
+        } catch (\Throwable $e) {
+            Log::error('Notification error: ' . $e->getMessage());
+        }
     }
 
     public function storeBooking(Request $request, CuponesService $cuponesService)
@@ -515,13 +520,15 @@ class BookingController extends Controller
                 return response()->json(['success' => false, 'message' => __('booking.time_already_passed')], 400);
             }
 
-            // Evitar doble reserva (status 0/1)
+            // Evitar doble reserva o solapamiento (Aceptado=1, Pendiente=2, Cursando=6) con bloqueo pesimista
             $exists = DB::table('slot_bookings')
                 ->where('tutor_id', (int) $request->tutor_id)
-                ->where('user_subject_slot_id', $baseSlotId)
-                ->whereIn('status', [0, 1])
-                ->where('start_time', $startAt->toDateTimeString())
-                ->where('end_time', $endAt->toDateTimeString())
+                ->whereIn('status', [1, 2, 6])
+                ->where(function ($query) use ($startAt, $endAt) {
+                    $query->where('start_time', '<', $endAt->toDateTimeString())
+                          ->where('end_time', '>', $startAt->toDateTimeString());
+                })
+                ->lockForUpdate()
                 ->exists();
 
             if ($exists) {
@@ -653,7 +660,7 @@ class BookingController extends Controller
                 'is_free'      => $isFreeComputed ? 1 : 0,
             ];
 
-            // Crear la reserva usando el método adaptado (en lugar de DB::table)
+            // Crear la reserva usando el método adaptado (notificación diferida hasta confirmar DB::commit)
             $booking = $this->createBooking(
                 $studentId,
                 (int) $request->tutor_id,
@@ -668,7 +675,8 @@ class BookingController extends Controller
                 $descuentoPct,
                 $precioBase,
                 $precioFinal,
-                $isFreeComputed
+                $isFreeComputed,
+                false
             );
 
             $bookingId = $booking->id;  // Obtener ID del modelo
@@ -725,6 +733,8 @@ class BookingController extends Controller
             }
 
             DB::commit();
+            $this->dispatchBookingStatusNotification($booking);
+
             return response()->json([
                 'success'    => true,
                 'message' => __('booking.booking_created_success'),
@@ -1010,14 +1020,16 @@ class BookingController extends Controller
                 return response()->json(['success' => false, 'message' => __('booking.invalid_or_past_schedule')], 400);
             }
 
-            // Evitar doble reserva (status 0/1) revisando intersecciones
+            // Evitar doble reserva o solapamiento (Aceptado=1, Pendiente=2, Cursando=6) con bloqueo pesimista
             $exists = DB::table('slot_bookings')
                 ->where('tutor_id', $tutorId)
-                ->whereIn('status', [0, 1])
+                ->whereIn('status', [1, 2, 6])
                 ->where(function($query) use ($startAt, $endAt) {
                     $query->where('start_time', '<', $endAt->toDateTimeString())
                           ->where('end_time', '>', $startAt->toDateTimeString());
-                })->exists();
+                })
+                ->lockForUpdate()
+                ->exists();
 
             if ($exists) {
                 DB::rollBack();
@@ -1118,7 +1130,7 @@ class BookingController extends Controller
                 'is_free'      => $isFreeComputed ? 1 : 0,
             ];
 
-            // Crear la reserva única usando el método privado
+            // Crear la reserva única usando el método privado (notificación diferida hasta confirmar DB::commit)
             $booking = $this->createBooking(
                 $studentId,
                 $tutorId,
@@ -1133,7 +1145,8 @@ class BookingController extends Controller
                 $descuentoPct,
                 $precioBase,
                 $precioFinal,
-                $isFreeComputed
+                $isFreeComputed,
+                false
             );
             $bookingId = $booking->id;
 
@@ -1186,7 +1199,8 @@ class BookingController extends Controller
             }
 
             DB::commit();
-            
+            $this->dispatchBookingStatusNotification($booking);
+
             return response()->json([
                 'success'    => true,
                 'message' => __('booking.multi_booking_created_success'),
