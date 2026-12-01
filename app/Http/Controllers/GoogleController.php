@@ -47,10 +47,20 @@ class GoogleController extends Controller
 
         $googleCalenderService = new GoogleCalender($user);
         $code = $request->input('code');
-        $tokenInfo = $googleCalenderService->getAccessTokenInfo($code);
+        $tokenResponse = $googleCalenderService->getAccessTokenInfo($code);
+
+        // Guardar el token plano: getAccessTokenInfo() lo devuelve dentro de 'data'.
+        $tokenInfo = $tokenResponse['data'] ?? $tokenResponse;
+
+        if (empty($tokenInfo['access_token'])) {
+            return redirect()->route('tutor.profile.personal-details')
+                ->with('error', __('passwords.failed_retrieve_Google_token'));
+        }
+
         $userService = new UserService($user);
         try {
             $userService->setAccountSetting('google_access_token', $tokenInfo);
+            $userService->setAccountSetting('google_calendar_needs_reconnect', null);
             \Log::info('Token guardado en accountSetting.');
 
             // Guardar también la info del calendario primario.
@@ -144,15 +154,20 @@ class GoogleController extends Controller
                 );
             }
 
-            (new UserService($user))->setAccountSetting(
+            $userService = new UserService($user);
+            $userService->setAccountSetting(
                 'google_access_token',
                 $tokenResponse['data']
+            );
+            $userService->setAccountSetting(
+                'google_calendar_needs_reconnect',
+                null
             );
 
             // Guardar también la info del calendario primario (id/summary),
             // requisito para poder crear eventos al reservar.
             $this->storePrimaryCalendarInfo(
-                new UserService($user),
+                $userService,
                 $tokenResponse['data']
             );
 

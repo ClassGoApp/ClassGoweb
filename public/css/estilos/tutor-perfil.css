@@ -92,7 +92,7 @@
 
 .tutor-grid {
     display: grid;
-    grid-template-columns: 2fr 1fr;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
     gap: 2rem;
 }
 
@@ -100,6 +100,7 @@
     display: flex;
     flex-direction: column;
     gap: 2rem;
+    min-width: 0;
 }
 
 
@@ -231,6 +232,8 @@
     color: #555;
     font-size: 1.1rem;
     text-align: center;
+    overflow-wrap: break-word;
+    word-break: break-word;
 }
 
 
@@ -547,6 +550,8 @@
     color: #666;
     line-height: 1.7;
     padding-left: 1rem;
+    overflow-wrap: break-word;
+    word-break: break-word;
 }
 
 .tutor-section-more {
@@ -1414,6 +1419,12 @@
     margin-top: 1.5rem;
 }
 
+.tutor-guest-action-link {
+    display: block;
+    width: 100%;
+    text-decoration: none;
+}
+
 .tutor-btn {
     width: 100%;
     display: flex;
@@ -1434,6 +1445,19 @@
     color: #fff;
 }
 
+.tutor-btn-instant {
+    background: linear-gradient(135deg, #FB8500 0%, #FF6B00 100%);
+    color: #fff;
+    position: relative;
+    overflow: visible;
+    box-shadow: 0 4px 14px 0 rgba(251, 133, 0, 0.39);
+}
+
+.tutor-btn-instant:hover {
+    background: linear-gradient(135deg, #FF6B00 0%, #FB8500 100%);
+    box-shadow: 0 6px 20px rgba(251, 133, 0, 0.5);
+}
+
 .tutor-btn-reservar {
     background: var(--secundary-color);
     color: #fff;
@@ -1446,6 +1470,7 @@
 
 .tutor-btn-reservar:hover,
 .tutor-btn-now:hover,
+.tutor-btn-instant:hover,
 .tutor-btn-share:hover {
     transform: scale(var(--button-hover-scale));
     box-shadow: var(--button-hover-shadow);
@@ -2536,6 +2561,15 @@ a.tutor-tooltip-wrapper {
     a.tutor-tooltip-wrapper {
         display: inline-flex;
         width: 50%;
+    }
+    .tutor-guest-action-link {
+        display: inline-flex;
+        flex: 1;
+        width: 50%;
+    }
+    .tutor-guest-action-link .tutor-btn {
+        font-size: 0.95rem;
+        padding: 0.8rem 0.5rem;
     }
     .favorite-button-container-blue {
         display: inline-flex;

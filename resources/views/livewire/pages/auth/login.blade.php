@@ -64,9 +64,6 @@ new #[Layout('layouts.guest')] class extends Component {
     public string $google_user_role = 'student';
     public bool $google_terms = false;
     public bool $autoShowGoogleModal = false;
-    public string $google_first_name = '';
-    public string $google_last_name = '';
-    public string $google_phone_number = '';
 
     // --- 3. LÓGICA RECUPERAR CONTRASEÑA ---
     public string $forgot_email = '';
@@ -100,12 +97,6 @@ new #[Layout('layouts.guest')] class extends Component {
         }
 
         if (request()->has('show_google_register')) {
-            $socialUserData = session('social_user_data');
-            if ($socialUserData && isset($socialUserData['name'])) {
-                $nameParts = explode(' ', $socialUserData['name'], 2);
-                $this->google_first_name = $nameParts[0] ?? '';
-                $this->google_last_name = $nameParts[1] ?? '';
-            }
             $this->autoShowGoogleModal = true;
         }
     }
@@ -171,16 +162,6 @@ new #[Layout('layouts.guest')] class extends Component {
             return;
         }
 
-        $this->validate([
-            'google_first_name' => ['required', 'string', 'max:255'],
-            'google_last_name' => ['required', 'string', 'max:255'],
-            'google_phone_number' => ['required', 'string', 'max:20'],
-        ], [
-            'google_first_name.required' => 'Nombre es requerido',
-            'google_last_name.required' => 'Apellido es requerido',
-            'google_phone_number.required' => 'Número de teléfono es requerido',
-        ]);
-
         $socialUserData = session('social_user_data');
         if ($socialUserData) {
             $role = $this->google_user_role;
@@ -210,10 +191,14 @@ new #[Layout('layouts.guest')] class extends Component {
                 ]);
             }
 
+            $nameParts = explode(' ', $name, 2);
+            $firstName = $nameParts[0] ?? '';
+            $lastName = $nameParts[1] ?? '';
+
             $data = [
-                'first_name'   => $this->google_first_name ?: explode(' ', $name, 2)[0] ?? '',
-                'last_name'    => $this->google_last_name ?: explode(' ', $name, 2)[1] ?? '',
-                'phone_number' => $this->google_phone_number,
+                'first_name'   => $firstName,
+                'last_name'    => $lastName,
+                'phone_number' => '',
                 'user_role'    => $role,
                 'terms'        => 'true',
             ];
@@ -307,6 +292,70 @@ new #[Layout('layouts.guest')] class extends Component {
             align-items: center;
             justify-content: center;
             overflow-y: auto;
+        }
+
+        /* BOTÓN REGRESAR AL INICIO */
+        .cg-home-btn {
+            position: absolute;
+            top: 18px;
+            right: 18px;
+            z-index: 20;
+            width: 38px;
+            height: 38px;
+            border-radius: 50%;
+            background-color: var(--cg-primary);
+            color: #fff;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            text-decoration: none;
+            box-shadow: 0 4px 10px rgba(33, 158, 188, 0.28);
+            transition: transform 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+        }
+
+        .cg-home-btn svg {
+            width: 18px;
+            height: 18px;
+            fill: currentColor;
+        }
+
+        .cg-home-btn:hover,
+        .cg-home-btn:focus-visible {
+            background-color: #1a8aa5;
+            color: #fff;
+            transform: translateY(-1px) scale(1.05);
+            box-shadow: 0 6px 14px rgba(33, 158, 188, 0.36);
+            outline: none;
+        }
+
+        .cg-home-btn:focus-visible {
+            box-shadow: 0 0 0 3px rgba(33, 158, 188, 0.35), 0 6px 14px rgba(33, 158, 188, 0.36);
+        }
+
+        .cg-home-btn::after {
+            content: attr(data-tooltip);
+            position: absolute;
+            top: calc(100% + 8px);
+            right: 0;
+            background-color: #1f2937;
+            color: #fff;
+            font-size: 12px;
+            font-weight: 500;
+            line-height: 1;
+            padding: 5px 9px;
+            border-radius: 6px;
+            white-space: nowrap;
+            pointer-events: none;
+            opacity: 0;
+            transform: translateY(-4px);
+            transition: opacity 0.18s ease, transform 0.18s ease;
+            box-shadow: 0 4px 10px rgba(0, 0, 0, 0.18);
+        }
+
+        .cg-home-btn:hover::after,
+        .cg-home-btn:focus-visible::after {
+            opacity: 1;
+            transform: translateY(0);
         }
 
         .cg-login {
@@ -1094,6 +1143,11 @@ new #[Layout('layouts.guest')] class extends Component {
 
             {{-- REGISTER FORM --}}
             <div class="cg-form-panel cg-register">
+                <a href="{{ route('home') }}" class="cg-home-btn" aria-label="Inicio" data-tooltip="Inicio">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z" />
+                    </svg>
+                </a>
                 <form class="cg-form" wire:submit.prevent="register">
                     <input type="hidden" wire:model="selected_language" data-auth-selected-language>
 
@@ -1255,7 +1309,7 @@ new #[Layout('layouts.guest')] class extends Component {
                             <span class="am-signinoption_br">
                                 <em data-translate="auth_or">o</em>
                             </span>
-                            <a href="#" wire:click.prevent="redirectGoogle" wire:loading.class="am-btn_disable"
+                            <a href="#" @click.prevent="showGoogleModal = true" wire:loading.class="am-btn_disable"
                                 class="am-signinoption_btn">
                                 <svg xmlns="http://www.w3.org/2000/svg" width="21" height="21" viewBox="0 0 21 21"
                                     fill="none">
@@ -1290,6 +1344,11 @@ new #[Layout('layouts.guest')] class extends Component {
 
             {{-- LOGIN FORM --}}
             <div class="cg-form-panel cg-login">
+                <a href="{{ route('home') }}" class="cg-home-btn" aria-label="Inicio" data-tooltip="Inicio">
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z" />
+                    </svg>
+                </a>
 
                 {{-- VISTA 1: LOGIN --}}
                 <div style="width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center;"
@@ -1511,30 +1570,6 @@ new #[Layout('layouts.guest')] class extends Component {
                             <span data-translate="auth_tutor">Tutor</span>
                         </div>
                     </label>
-                </div>
-
-                <div class="cg-modal-fields">
-                    <div class="cg-modal-field">
-                        <label data-translate="auth.first_name" style="text-align: left; display: block;">Nombre</label>
-                        <input type="text" wire:model="google_first_name" placeholder="Tu nombre">
-                        @error('google_first_name')
-                            <span class="cg-modal-error" style="color: red; font-size: 12px; display: block; margin-top: 5px;">{{ $message }}</span>
-                        @enderror
-                    </div>
-                    <div class="cg-modal-field">
-                        <label data-translate="auth.last_name" style="text-align: left; display: block;">Apellido</label>
-                        <input type="text" wire:model="google_last_name" placeholder="Tu apellido">
-                        @error('google_last_name')
-                            <span class="cg-modal-error" style="color: red; font-size: 12px; display: block; margin-top: 5px;">{{ $message }}</span>
-                        @enderror
-                    </div>
-                    <div class="cg-modal-field">
-                        <label data-translate="auth.phone" style="text-align: left; display: block;">Número de teléfono</label>
-                        <input type="tel" wire:model="google_phone_number" placeholder="Tu número de teléfono">
-                        @error('google_phone_number')
-                            <span class="cg-modal-error" style="color: red; font-size: 12px; display: block; margin-top: 5px;">{{ $message }}</span>
-                        @enderror
-                    </div>
                 </div>
 
                 <div class="cg-modal-terms">

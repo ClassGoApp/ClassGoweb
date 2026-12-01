@@ -1,0 +1,20 @@
+.git
+.github
+.vscode
+.kiro
+vendor
+node_modules
+storage/logs/*
+storage/framework/cache/*
+storage/framework/sessions/*
+storage/framework/views/*
+public/build
+public/hot
+.env
+.env.*
+*.md
+*.sql
+*.zip
+*.mp4
+error_log
+Claude outputs

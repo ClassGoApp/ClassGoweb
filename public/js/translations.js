@@ -248,7 +248,7 @@ var translations = {
     pasos_reservar: "Pasos para reservar una sesión de tutoría",
     paso_select_time:
       "Selecciona un horario disponible y la hora que disponga el tutor",
-    paso_click_slot: "Haz clic en e botón de reservar",
+    paso_click_slot: "Haz clic en elgit switch badiluizaga botón de reservar",
     paso_choose_type: "Elige la materia, y si tienes cupón lo puedes canjear",
     paso_confirm_booking:
       "Confirma los detalles de la reserva como ser pago qr, sube tu comprobante",
@@ -952,13 +952,13 @@ var translations = {
     recruitment_growth_desc:
       "Buscamos socios estratégicos para transformar la empresa.",
     recruitment_current_priority: "Prioridad actual:",
-    recruitment_priority_areas:
-      "TI • Marketing • Finanzas • Administración • Ventas • ¡Y más!",
+    recruitment_priority_areas: "Marketing • Ventas",
     recruitment_form_time: "Solo te tomará unos minutos.",
     // Perfil Tutor - Acciones
     tutor_profile_per_tutoring: "/ tutoría",
     tutor_profile_verified: "Tutor verificado",
     tutor_profile_reserve: "Reservar",
+    tutor_profile_instant_tutoring: "Tutoría al instante",
     tutor_profile_tooltip_title: "¡Reserva ahora!",
     tutor_profile_tooltip_desc:
       "Haz clic para ver el calendario y seleccionar el horario disponible.",
@@ -1757,6 +1757,28 @@ var translations = {
     // Tutor al Instante
     instant_tutor_title: "¿QUÉ NECESITAS APRENDER HOY?",
     instant_tutor_subtitle: "MÁS DE 600 MATERIAS CON LA QUE UN TUTOR PUEDE AYUDARTE AHORA",
+    instant_tutor_direct_title: "Tutoría al instante",
+    instant_tutor_direct_desc: "Elige la materia y solicita al instante",
+    instant_tutor_select_subject: "Selecciona una materia",
+    instant_tutor_selected_subject: "Materia seleccionada:",
+    instant_tutor_send_request: "Enviar solicitud al instante",
+    instant_tutor_no_subjects: "Este tutor no tiene materias asignadas",
+    waiting_tutor_title: "Esperando respuesta",
+    waiting_tutor_subtitle: "Tu solicitud ha sido enviada",
+    waiting_tutor_waiting_accept: "Esperando a que acepte...",
+    waiting_tutor_desc: "El tutor recibirá una notificación instantánea. Te avisaremos cuando acepte tu solicitud.",
+    waiting_tutor_expires_in: "Expira en",
+    waiting_tutor_cancel: "Cancelar solicitud",
+    waiting_tutor_cancel_confirm: "¿Estás seguro de cancelar esta solicitud?",
+    waiting_tutor_expired: "Solicitud expirada",
+    waiting_tutor_professional: "Tutor profesional",
+    waiting_tutor_try_again: "Intentar de nuevo",
+    waiting_tutor_find_another: "Buscar otro tutor",
+    waiting_tutor_cancel_title: "Cancelar solicitud",
+    waiting_tutor_active_batch_confirm: "Tienes una tutoría al instante en curso. ¿Quieres ir a verla para continuar con el pago?",
+    instant_tutor_floating_back: "Volver a mi búsqueda",
+    instant_tutor_waiting_for_confirmation: "Esperando confirmación del tutor...",
+    instant_tutor_loading_batch: "Cargando tutoría al instante...",
     instant_tutor_search_placeholder: "BUSCAR MATERIA...",
     instant_tutor_all_categories: "Todas",
     instant_tutor_go_button: "Ir",
@@ -2867,8 +2889,7 @@ var translations = {
     recruitment_growth_desc:
       "We are looking for strategic partners to transform the company.",
     recruitment_current_priority: "Current priority:",
-    recruitment_priority_areas:
-      "IT • Marketing • Finance • Administration • Sales • And more!",
+    recruitment_priority_areas: "Marketing • Sales",
     recruitment_form_time: "It will only take a few minutes.",
     // Tutor Profile - Actions
     tutor_profile_per_tutoring: "/ tutoring session",
@@ -4798,8 +4819,7 @@ var translations = {
     recruitment_growth_desc:
       "Buscamos parceiros estratégicos para transformar a empresa.",
     recruitment_current_priority: "Prioridade atual:",
-    recruitment_priority_areas:
-      "TI • Marketing • Finanças • Administração • Vendas • E mais!",
+    recruitment_priority_areas: "Marketing • Vendas",
     recruitment_form_time: "Levará apenas alguns minutos.",
     // Perfil do Tutor - Ações
     tutor_profile_per_tutoring: "/ tutoria",
