@@ -32,6 +32,158 @@
         </div>
     @endif
 
+    @if(auth()->user()?->hasRole('tutor') && isset($directRequests) && $directRequests->isNotEmpty())
+        <div class="cg-direct-requests-card"
+             x-data="{
+                loadingToken: null,
+                counterModalOpen: false,
+                counterToken: '',
+                counterDate: '',
+                counterTime: '',
+                counterDuration: '20 min',
+                counterNote: '',
+                errorMsg: '',
+                async respondRequest(url, payload = null) {
+                    this.errorMsg = '';
+                    try {
+                        const res = await fetch(url, {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'Accept': 'application/json',
+                                'X-CSRF-TOKEN': '{{ csrf_token() }}'
+                            },
+                            body: payload ? JSON.stringify(payload) : null
+                        });
+                        const data = await res.json();
+                        if (!res.ok || !data.success) {
+                            this.errorMsg = data.message || 'Ocurrió un error al procesar la solicitud.';
+                            return false;
+                        }
+                        this.counterModalOpen = false;
+                        this.$wire.$refresh();
+                        return true;
+                    } catch (e) {
+                        this.errorMsg = 'Error de conexión al procesar la solicitud.';
+                        return false;
+                    } finally {
+                        this.loadingToken = null;
+                    }
+                },
+                openCounter(token, date, time, duration) {
+                    this.counterToken = token;
+                    this.counterDate = date || '';
+                    this.counterTime = (time || '').slice(0, 5);
+                    this.counterDuration = duration || '20 min';
+                    this.counterNote = '';
+                    this.errorMsg = '';
+                    this.counterModalOpen = true;
+                }
+             }"
+             style="margin-bottom: 18px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 18px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);">
+            <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
+                <h4 style="margin: 0; font-size: 1rem; font-weight: 700; color: #0f172a;">Solicitudes de tutoría directa</h4>
+                <span style="background: #fff7ed; color: #ea580c; border: 1px solid #fed7aa; font-size: 0.78rem; font-weight: 600; padding: 2px 9px; border-radius: 999px;">
+                    {{ $directRequests->count() }} {{ $directRequests->count() === 1 ? 'nueva' : 'nuevas' }}
+                </span>
+            </div>
+
+            <template x-if="errorMsg">
+                <div style="margin-bottom: 10px; padding: 8px 12px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 0.86rem;" x-text="errorMsg"></div>
+            </template>
+
+            <div style="display: flex; flex-direction: column; gap: 10px;">
+                @foreach($directRequests as $req)
+                    @php
+                        $studentName = trim(($req->student_first_name ?? '') . ' ' . ($req->student_last_name ?? '')) ?: 'Estudiante';
+                        $initials = collect(explode(' ', $studentName))->filter()->take(2)->map(fn($p) => mb_strtoupper(mb_substr($p, 0, 1)))->implode('');
+                        $formattedDate = $req->current_date ? \Carbon\Carbon::parse($req->current_date)->format('d/m/Y') : '';
+                        $isToday = $req->current_date && \Carbon\Carbon::parse($req->current_date)->isToday();
+                    @endphp
+                    <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 12px 14px; border: 1px solid #f1f5f9; border-radius: 10px; background: #f8fafc;">
+                        <div style="display: flex; align-items: center; gap: 12px; min-width: 220px; flex: 1;">
+                            <div style="width: 38px; height: 38px; border-radius: 50%; background: #e0f2fe; color: #0369a1; font-weight: 700; font-size: 0.85rem; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
+                                {{ $initials ?: 'E' }}
+                            </div>
+                            <div>
+                                <div style="font-weight: 600; color: #0f172a; font-size: 0.94rem;">{{ $studentName }}</div>
+                                <div style="font-size: 0.83rem; color: #475569;">
+                                    {{ $req->subject_name ?? 'Tutoría' }}
+                                    @if($formattedDate)
+                                        · {{ $isToday ? 'Hoy, ' : '' }}{{ $formattedDate }}
+                                    @endif
+                                    @if($req->current_time)
+                                        · {{ $req->current_time }}
+                                    @endif
+                                    @if($req->current_duration)
+                                        ({{ $req->current_duration }})
+                                    @endif
+                                </div>
+                                @if(!empty($req->note))
+                                    <div style="font-size: 0.8rem; color: #64748b; margin-top: 2px;">Nota: {{ $req->note }}</div>
+                                @endif
+                            </div>
+                        </div>
+
+                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <button type="button"
+                                    :disabled="loadingToken === '{{ $req->tutor_token }}'"
+                                    @click="loadingToken = '{{ $req->tutor_token }}'; respondRequest('{{ route('tutor-request.reject', $req->tutor_token) }}')"
+                                    style="padding: 6px 12px; border-radius: 8px; border: 1px solid #cbd5e1; background: #ffffff; color: #334155; font-size: 0.84rem; font-weight: 600; cursor: pointer;">
+                                Rechazar
+                            </button>
+                            <button type="button"
+                                    :disabled="loadingToken === '{{ $req->tutor_token }}'"
+                                    @click="openCounter('{{ $req->tutor_token }}', '{{ $req->current_date }}', '{{ $req->current_time }}', '{{ $req->current_duration }}')"
+                                    style="padding: 6px 12px; border-radius: 8px; border: none; background: #f97316; color: #ffffff; font-size: 0.84rem; font-weight: 600; cursor: pointer;">
+                                Contraofertar
+                            </button>
+                            <button type="button"
+                                    :disabled="loadingToken === '{{ $req->tutor_token }}'"
+                                    @click="loadingToken = '{{ $req->tutor_token }}'; respondRequest('{{ route('tutor-request.accept', $req->tutor_token) }}')"
+                                    style="padding: 6px 14px; border-radius: 8px; border: none; background: #219ebc; color: #ffffff; font-size: 0.84rem; font-weight: 600; cursor: pointer;">
+                                Aceptar
+                            </button>
+                        </div>
+                    </div>
+                @endforeach
+            </div>
+
+            {{-- Modal Contraofertar --}}
+            <div x-show="counterModalOpen" x-cloak
+                 style="position: fixed; inset: 0; z-index: 9999; background: rgba(15, 23, 42, 0.55); display: flex; align-items: center; justify-content: center; padding: 16px;">
+                <div @click.away="counterModalOpen = false"
+                     style="background: #ffffff; border-radius: 12px; width: 100%; max-width: 420px; padding: 20px; box-shadow: 0 20px 40px rgba(0,0,0,0.2);">
+                    <h4 style="margin: 0 0 12px 0; font-size: 1.05rem; font-weight: 700; color: #0f172a;">Contraofertar horario</h4>
+                    <form @submit.prevent="loadingToken = counterToken; respondRequest('{{ url('/solicitud-clase') }}/' + counterToken + '/contraofertar', { counter_date: counterDate, counter_time: counterTime, counter_duration: counterDuration, note: counterNote })">
+                        <div style="display: flex; flex-direction: column; gap: 10px;">
+                            <div>
+                                <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #334155; margin-bottom: 4px;">Fecha</label>
+                                <input type="date" x-model="counterDate" required style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px;">
+                            </div>
+                            <div>
+                                <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #334155; margin-bottom: 4px;">Hora</label>
+                                <input type="time" x-model="counterTime" required style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px;">
+                            </div>
+                            <div>
+                                <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #334155; margin-bottom: 4px;">Duración</label>
+                                <input type="text" x-model="counterDuration" required placeholder="Ej: 40 min" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px;">
+                            </div>
+                            <div>
+                                <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #334155; margin-bottom: 4px;">Nota (opcional)</label>
+                                <textarea x-model="counterNote" rows="2" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px;"></textarea>
+                            </div>
+                        </div>
+                        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;">
+                            <button type="button" @click="counterModalOpen = false" style="padding: 8px 14px; border-radius: 8px; border: 1px solid #cbd5e1; background: #fff; color: #334155; font-weight: 600; cursor: pointer;">Cancelar</button>
+                            <button type="submit" style="padding: 8px 14px; border-radius: 8px; border: none; background: #f97316; color: #fff; font-weight: 600; cursor: pointer;">Enviar contraoferta</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+    @endif
+
     <div class="cg-ma-layout">
 
         <aside class="cg-ma-sidebar">

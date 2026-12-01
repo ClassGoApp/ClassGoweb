@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Services\ImagenesService;
 use App\Services\SlotBookingService;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\DB;
 use Livewire\Attributes\On;
 use Illuminate\Support\Facades\Auth;
 
@@ -290,10 +291,35 @@ public function saveFileEvent(
             }
         }
 
+        $directRequests = collect();
+
+        if ($authUser && $authUser->hasRole('tutor')) {
+            $directRequests = DB::table('tutor_requests as tr')
+                ->leftJoin('profiles as sp', 'sp.user_id', '=', 'tr.student_id')
+                ->leftJoin('subjects as sub', 'sub.id', '=', 'tr.subject_id')
+                ->where('tr.tutor_id', $authUser->id)
+                ->whereIn('tr.status', ['pending', 'countered_by_student'])
+                ->orderByDesc('tr.created_at')
+                ->get([
+                    'tr.id',
+                    'tr.status',
+                    'tr.current_date',
+                    'tr.current_time',
+                    'tr.current_duration',
+                    'tr.note',
+                    'tr.tutor_token',
+                    'sub.name as subject_name',
+                    'sp.first_name as student_first_name',
+                    'sp.last_name as student_last_name',
+                    'sp.image as student_image',
+                ]);
+        }
+
         return view('livewire.tutorias-detalles', [
             'slotBookings' => $this->bookings,
             'selectedBooking' => $this->selectedBooking,
             'googleCalendarStatus' => $googleCalendarStatus,
+            'directRequests' => $directRequests,
         ])->layout('layouts.app');
     }
 
