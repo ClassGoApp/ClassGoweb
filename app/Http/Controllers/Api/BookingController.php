@@ -176,7 +176,7 @@ class BookingController extends Controller
     }
 
     //Metodo auxiliar para crear la reserva
-    private function createBooking($studentId, $tutorId, $subjectId, $baseSlotId, $startAt, $endAt, $sessionFee, $metaData = [], $couponId = null, $couponCode = null, $discountPct = 0, $basePrice = 0, $finalPrice = 0, $isFree = false)
+    private function createBooking($studentId, $tutorId, $subjectId, $baseSlotId, $startAt, $endAt, $sessionFee, $metaData = [], $couponId = null, $couponCode = null, $discountPct = 0, $basePrice = 0, $finalPrice = 0, $isFree = false, bool $dispatchNotification = true)
     {
         // Crear la reserva usando el modelo (inspirado en crearReserva)
         $booking = new SlotBooking();
@@ -198,16 +198,22 @@ class BookingController extends Controller
 
         $booking->save();  // Guardar con Eloquent
 
-        // Enviar notificación (inspirado en crearReserva)
-        try {
-            $notificationService = app(BookingNotificationService::class);
-            $notificationService->handleStatusChangeNotification($booking, '', $booking->status);
-        } catch (\Throwable $e) {
-            Log::error('Notification error: ' . $e->getMessage());
-            // No fallar la reserva por error en notificación
+        // Enviar notificación solo si se solicita (fuera de transacción pendiente de commit)
+        if ($dispatchNotification) {
+            $this->dispatchBookingStatusNotification($booking);
         }
 
         return $booking;
+    }
+
+    private function dispatchBookingStatusNotification(SlotBooking $booking): void
+    {
+        try {
+            $notificationService = app(BookingNotificationService::class);
+            $notificationService->handleStatusChangeNotification($booking, '', (string) $booking->status);
+        } catch (\Throwable $e) {
+            Log::error('Notification error: ' . $e->getMessage());
+        }
     }
 
     public function storeSlotBooking(Request $request, CuponesService $cuponesService)
@@ -217,9 +223,10 @@ class BookingController extends Controller
             'subject_id'  => 'required|exists:subjects,id',
             'tutor_id'    => 'required|exists:users,id',
             'slot_id'     => 'required|string', // "15|12:00|12:20"
-            'coupon_id'   => 'nullable|exists:coupons,id',
-            'is_free'     => 'nullable|in:0,1',
-            'comprobante' => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:5120',
+            'coupon_id'           => 'nullable|exists:coupons,id',
+            'is_free'             => 'nullable|in:0,1',
+            'comprobante'         => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:5120',
+            'tutor_request_token' => 'nullable|string',
         ]);
 
         DB::beginTransaction();
@@ -270,13 +277,15 @@ class BookingController extends Controller
                 return response()->json(['success' => false, 'message' => 'Ese horario ya pasó'], 400);
             }
 
-            // Evitar doble reserva (status 0/1)
+            // Evitar doble reserva o solapamiento (Aceptado=1, Pendiente=2, Cursando=6) con bloqueo pesimista
             $exists = DB::table('slot_bookings')
                 ->where('tutor_id', (int) $request->tutor_id)
-                ->where('user_subject_slot_id', $baseSlotId)
-                ->whereIn('status', [0, 1])
-                ->where('start_time', $startAt->toDateTimeString())
-                ->where('end_time', $endAt->toDateTimeString())
+                ->whereIn('status', [1, 2, 6])
+                ->where(function ($query) use ($startAt, $endAt) {
+                    $query->where('start_time', '<', $endAt->toDateTimeString())
+                          ->where('end_time', '>', $startAt->toDateTimeString());
+                })
+                ->lockForUpdate()
                 ->exists();
 
             if ($exists) {
@@ -408,7 +417,7 @@ class BookingController extends Controller
                 'is_free'      => $isFreeComputed ? 1 : 0,
             ];
 
-            // Crear la reserva usando el método adaptado (en lugar de DB::table)
+            // Crear la reserva usando el método adaptado (notificación diferida hasta confirmar DB::commit)
             $booking = $this->createBooking(
                 $studentId,
                 (int) $request->tutor_id,
@@ -423,7 +432,8 @@ class BookingController extends Controller
                 $descuentoPct,
                 $precioBase,
                 $precioFinal,
-                $isFreeComputed
+                $isFreeComputed,
+                false
             );
 
             $bookingId = $booking->id;  // Obtener ID del modelo
@@ -479,14 +489,25 @@ class BookingController extends Controller
                 $cuponesService->cuponCanjeado($couponCodigo, $user);
             }
 
+            if ($request->filled('tutor_request_token')) {
+                DB::table('tutor_requests')
+                    ->where('student_token', $request->tutor_request_token)
+                    ->update([
+                        'status'     => 'paid',
+                        'updated_at' => now(),
+                    ]);
+            }
+
             DB::commit();
+
+            // Enviar notificación solo después de confirmar la transacción en MySQL
+            $this->dispatchBookingStatusNotification($booking);
+
             return response()->json([
                 'success'    => true,
                 'message'    => 'Reserva creada exitosamente',
                 'booking_id' => $bookingId
             ]);
-
-            DB::commit();
         } catch (\Illuminate\Validation\ValidationException $e) {
             DB::rollBack();
             return response()->json([
@@ -789,55 +810,33 @@ class BookingController extends Controller
         $meetingLink = null;
         if (in_array($request->status, ['accepted', 'countered_by_tutor', 'paid'])) {
             try {
-                $durationMins = 20;
-                $dur = strtolower($request->current_duration);
-                if (strpos($dur, '20') !== false) $durationMins = 20;
-                elseif (strpos($dur, '40') !== false) $durationMins = 40;
-                elseif (strpos($dur, '1 hora') !== false || $dur === '1h' || strpos($dur, '60') !== false) $durationMins = 60;
-                elseif (strpos($dur, '1h 20') !== false || strpos($dur, '1h 20m') !== false || strpos($dur, '80') !== false) $durationMins = 80;
-                elseif (strpos($dur, '1h 40') !== false || strpos($dur, '1h 40m') !== false || strpos($dur, '100') !== false) $durationMins = 100;
-                elseif (strpos($dur, '2 hora') !== false || $dur === '2h' || strpos($dur, '120') !== false) $durationMins = 120;
+                $schedule = SlotBookingService::normalizeTutorRequestSchedule(
+                    $request->current_date,
+                    $request->current_time,
+                    $request->current_duration
+                );
+                $startAt = $schedule['start_at'];
+                $endAt = $schedule['end_at'];
 
-                $timeStr = trim($request->current_time);
-                if (strpos($timeStr, ' - ') !== false) {
-                    list($startStr, $endStr) = explode(' - ', $timeStr);
-                } else {
-                    $startStr = $timeStr;
-                }
-
-                $startStr = trim($startStr);
-                if (preg_match('/^(\d+):(\d+)\s*(AM|PM)$/i', $startStr, $matches)) {
-                    $hours = (int)$matches[1];
-                    $minutes = (int)$matches[2];
-                    $ampm = strtoupper($matches[3]);
-                    if ($ampm === 'PM' && $hours !== 12) $hours += 12;
-                    if ($ampm === 'AM' && $hours === 12) $hours = 0;
-                } else {
-                    list($hours, $minutes) = explode(':', $startStr);
-                    $hours = (int)$hours;
-                    $minutes = (int)$minutes;
-                }
-
-                $startAt = Carbon::parse($request->current_date)->setTime($hours, $minutes, 0);
-                $endAt = $startAt->copy()->addMinutes($durationMins);
-
-                if ($request->status === 'paid') {
-                    $booking = DB::table('slot_bookings')
-                        ->where('student_id', $request->student_id)
-                        ->where('tutor_id', $request->tutor_id)
-                        ->where('start_time', $startAt->toDateTimeString())
-                        ->first();
-                    if ($booking) {
-                        $meetingLink = $booking->meeting_link;
+                if ($startAt && $endAt) {
+                    if ($request->status === 'paid') {
+                        $booking = DB::table('slot_bookings')
+                            ->where('student_id', $request->student_id)
+                            ->where('tutor_id', $request->tutor_id)
+                            ->where('start_time', $startAt->toDateTimeString())
+                            ->first();
+                        if ($booking) {
+                            $meetingLink = $booking->meeting_link;
+                        }
+                    } else {
+                        $isSlotBooked = DB::table('slot_bookings')
+                            ->where('tutor_id', $request->tutor_id)
+                            ->whereIn('status', [1, 2, 6])
+                            ->where(function ($query) use ($startAt, $endAt) {
+                                $query->where('start_time', '<', $endAt->toDateTimeString())
+                                      ->where('end_time', '>', $startAt->toDateTimeString());
+                            })->exists();
                     }
-                } else {
-                    $isSlotBooked = DB::table('slot_bookings')
-                        ->where('tutor_id', $request->tutor_id)
-                        ->whereIn('status', [0, 1])
-                        ->where(function($query) use ($startAt, $endAt) {
-                            $query->where('start_time', '<', $endAt->toDateTimeString())
-                                  ->where('end_time', '>', $startAt->toDateTimeString());
-                        })->exists();
                 }
             } catch (\Throwable $e) {
                 // Ignore parse errors, default false
@@ -1060,11 +1059,19 @@ class BookingController extends Controller
         $role = ($tRequest->tutor_token === $token) ? 'tutor' : 'student';
         $newStatus = ($role === 'tutor') ? 'countered_by_tutor' : 'countered_by_student';
 
+        $normalized = SlotBookingService::normalizeTutorRequestSchedule(
+            $request->counter_date,
+            $request->counter_time,
+            $request->counter_duration
+        );
+        $normalizedTime = $normalized['formatted_time'] ?: $request->counter_time;
+        $normalizedDuration = $normalized['duration_label'];
+
         DB::table('tutor_requests')->where('id', $tRequest->id)->update([
             'status'           => $newStatus,
             'current_date'     => $request->counter_date,
-            'current_time'     => $request->counter_time,
-            'current_duration' => $request->counter_duration,
+            'current_time'     => $normalizedTime,
+            'current_duration' => $normalizedDuration,
             'note'             => $request->note ?? '',
             'updated_at'       => now(),
         ]);
@@ -1098,8 +1105,8 @@ class BookingController extends Controller
                     'senderName'      => $senderName,
                     'subjectName'     => $subjectName,
                     'counterDate'     => $request->counter_date,
-                    'counterTime'     => $request->counter_time,
-                    'counterDuration' => $request->counter_duration,
+                    'counterTime'     => $normalizedTime,
+                    'counterDuration' => $normalizedDuration,
                     'note'            => $request->note ?? '',
                     'actionUrl'       => $actionUrl,
                 ],
@@ -1136,8 +1143,8 @@ class BookingController extends Controller
                             'token' => $recipientToken,
                             'status' => $newStatus,
                             'date' => $request->counter_date,
-                            'time' => $request->counter_time,
-                            'duration' => $request->counter_duration,
+                            'time' => $normalizedTime,
+                            'duration' => $normalizedDuration,
                             'note' => $request->note ?? '',
                         ]),
                     ]

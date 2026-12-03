@@ -1,50 +1,56 @@
+# syntax=docker/dockerfile:1
+# ClassGo - imagen de desarrollo local (PHP 8.3 + Apache)
+# El código se monta por bind mount desde docker-compose; la imagen solo trae el runtime.
 FROM php:8.3-apache
 
-# Instala dependencias del sistema y SSH
-RUN apt-get update && apt-get install -y \
-    git \
-    unzip \
-    libpng-dev \
-    libonig-dev \
-    libxml2-dev \
-    zip \
-    curl \
-    libzip-dev \
-    libpq-dev \
-    libjpeg-dev \
-    libfreetype6-dev \
-    npm \
-    openssh-server
+ARG UID=1000
+ARG GID=1000
 
-# Instala extensiones de PHP requeridas por Laravel
-RUN docker-php-ext-install pdo pdo_mysql mbstring exif pcntl bcmath gd zip
+ENV COMPOSER_ALLOW_SUPERUSER=1 \
+    COMPOSER_HOME=/tmp/composer \
+    COMPOSER_MEMORY_LIMIT=-1
 
-# Instala Composer
+# Dependencias del sistema (sin SSH ni Node: Node corre en su propio servicio)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git \
+        unzip \
+        zip \
+        curl \
+        libpng-dev \
+        libjpeg-dev \
+        libfreetype6-dev \
+        libonig-dev \
+        libxml2-dev \
+        libzip-dev \
+        libicu-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Extensiones PHP requeridas por Laravel y los paquetes del proyecto
+RUN docker-php-ext-configure gd --with-freetype --with-jpeg \
+    && docker-php-ext-install -j"$(nproc)" \
+        pdo pdo_mysql mbstring exif pcntl bcmath gd zip intl opcache
+
+# Composer
 COPY --from=composer:2.7 /usr/bin/composer /usr/bin/composer
 
-# Copia el código de la aplicación
+# Apache: mod_rewrite + vhost de Laravel + ServerName para evitar warnings
+RUN a2enmod rewrite \
+    && echo "ServerName localhost" > /etc/apache2/conf-available/servername.conf \
+    && a2enconf servername
+COPY apache.conf /etc/apache2/sites-available/000-default.conf
+
+# Configuración PHP de desarrollo (el php.ini de la raíz es de cPanel y no se usa)
+COPY docker/php/local.ini /usr/local/etc/php/conf.d/zz-classgo.ini
+
+# www-data con el mismo UID/GID que el usuario del host (evita problemas de permisos en Linux)
+RUN groupmod -o -g "${GID}" www-data && usermod -o -u "${UID}" -g "${GID}" www-data
+
+# Entrypoint (se normaliza CRLF por si el repo se clonó en Windows)
+COPY docker/entrypoint.sh /usr/local/bin/classgo-entrypoint
+RUN sed -i 's/\r$//' /usr/local/bin/classgo-entrypoint && chmod +x /usr/local/bin/classgo-entrypoint
+
 WORKDIR /var/www/html
-COPY . .
+EXPOSE 80
 
-# Instala dependencias de PHP
-RUN composer install --no-interaction --prefer-dist --optimize-autoloader
-
-# Instala dependencias de Node y genera el build de assets (si usas Vite)
-RUN npm install && npm run build
-
-# Da permisos a la carpeta de almacenamiento y cache
-RUN chown -R www-data:www-data storage bootstrap/cache
-
-# Configura Apache para Laravel
-RUN a2enmod rewrite
-COPY ./apache.conf /etc/apache2/sites-available/000-default.conf
-
-# Configura SSH
-RUN echo 'root:root' | chpasswd
-RUN sed -i 's/#PermitRootLogin prohibit-password/PermitRootLogin yes/' /etc/ssh/sshd_config
-
-# Expone el puerto 80 para Apache y el 22 para SSH
-EXPOSE 80 22
-
-# Inicia tanto Apache como SSH
-CMD service ssh start && apache2-foreground
+ENTRYPOINT ["classgo-entrypoint"]
+CMD ["apache2-foreground"]

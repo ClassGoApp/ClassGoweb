@@ -2,11 +2,11 @@
 
 namespace App\Services;
 
+use Illuminate\Support\Facades\DB;
 use App\Jobs\SendNotificationJob;
 use App\Models\Code;
 use App\Models\User;
 use Illuminate\Auth\Events\PasswordReset;
-use Illuminate\Auth\Events\Registered;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
@@ -32,8 +32,8 @@ class RegisterService
         ]);
         $user->assignRole($request['user_role']);
 
-        // Disparar evento Registered para que Laravel envíe el correo de verificación de email
-        event(new Registered($user));
+        // El correo de verificación se envía mediante SendNotificationJob('registration', ...)
+        // Evitamos disparar Registered -> SendEmailVerificationNotification para no duplicar envíos a Outlook/Hotmail.
 
         // realiza las operaciones necesarias para los cupones
         $this->generaCupones($request, $user);
@@ -47,7 +47,11 @@ class RegisterService
             'userRole' => $user->role ?? 'unknown'
         ];
         dispatch(new SendNotificationJob('registration', $user, $emailData));
-        dispatch(new SendNotificationJob('registration', User::admin(), $emailData));
+        $admin = User::admin();
+
+        if ($admin instanceof User) {
+            dispatch(new SendNotificationJob('registration', $admin, $emailData));
+        }
         $user->token = $user->createToken('learnen')->plainTextToken;
         return $user;
     }
@@ -71,7 +75,11 @@ class RegisterService
 
         $emailData = ['userName' => $user->profile->full_name, 'userEmail' => $user->email, 'key' => $user->getKey()];
         dispatch(job: new SendNotificationJob('welcome', $user, $emailData));
-        dispatch(new SendNotificationJob('welcome', User::admin(), $emailData));
+        $admin = User::admin();
+
+        if ($admin instanceof User) {
+            dispatch(new SendNotificationJob('welcome', $admin, $emailData));
+        }
         return $user;
     }
 
@@ -165,7 +173,7 @@ class RegisterService
 
         // Insertar todos los cursos de una vez (más eficiente)
         if (!empty($courseUserData)) {
-            \DB::table('company_course_user')->insert($courseUserData);
+            DB::table('company_course_user')->insert($courseUserData);
         }
     }
 }

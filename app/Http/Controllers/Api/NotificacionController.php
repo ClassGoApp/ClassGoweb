@@ -5,9 +5,12 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Kreait\Firebase\Contract\Messaging;
+use Kreait\Firebase\Messaging\AndroidConfig;
+use Kreait\Firebase\Messaging\ApnsConfig;
 use Kreait\Firebase\Messaging\CloudMessage;
 use Kreait\Firebase\Messaging\Notification;
 use App\Models\FcmToken;
+use App\Services\FcmService;
 use Kreait\Firebase\Factory;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\DB;
@@ -74,10 +77,12 @@ class NotificacionController extends Controller
                     $request->body
                 ))
                 ->withData([
-                    'type' => $request->type,
-                    'screen' => $request->screen,
+                    'type' => (string) $request->type,
+                    'screen' => (string) $request->screen,
                     'data_tutor' => json_encode($request->data_tutor ?? ''),
-                ]);
+                ])
+                ->withAndroidConfig($this->buildAndroidConfig())
+                ->withApnsConfig($this->buildApnsConfig());
 
             $result = $messaging->send($message);
 
@@ -134,10 +139,12 @@ class NotificacionController extends Controller
                             $request->body
                         ))
                         ->withData([
-                            'type' => $request->type,
-                            'screen' => $request->screen,
+                            'type' => (string) $request->type,
+                            'screen' => (string) $request->screen,
                             'data_tutor' => json_encode($request->data_tutor ?? ''),
-                        ]);
+                        ])
+                        ->withAndroidConfig($this->buildAndroidConfig())
+                        ->withApnsConfig($this->buildApnsConfig());
 
                     $result = $messaging->send($message);
 
@@ -170,10 +177,12 @@ class NotificacionController extends Controller
                     $request->body
                 ))
                 ->withData([
-                    'type' => $request->type,
-                    'screen' => $request->screen,
+                    'type' => (string) $request->type,
+                    'screen' => (string) $request->screen,
                     'data_tutor' => json_encode($request->data_tutor ?? ''),
-                ]);
+                ])
+                ->withAndroidConfig($this->buildAndroidConfig())
+                ->withApnsConfig($this->buildApnsConfig());
 
             $result = $messaging->sendMulticast($message, $tokens);
             $this->handleMulticastFailures($result, $tokens);
@@ -307,17 +316,19 @@ class NotificacionController extends Controller
                     ], 404);
                 }
             } else {
-                // Enviar la notificación a través del topic mass_notification
+                // Enviar la notificación promocional/general a través del topic mass_notification
                 $message = CloudMessage::withTarget('topic', 'mass_notification')
                     ->withNotification(Notification::create(
                         $request->title,
                         $request->body
                     ))
                     ->withData([
-                        'type' => $request->type ?? 'general',
-                        'screen' => $request->screen ?? 'feed',
+                        'type' => (string) ($request->type ?? 'general'),
+                        'screen' => (string) ($request->screen ?? 'feed'),
                         'data' => json_encode($request->data ?? ''),
-                    ]);
+                    ])
+                    ->withAndroidConfig($this->buildAndroidConfig())
+                    ->withApnsConfig($this->buildApnsConfig());
 
                 $result = $messaging->send($message);
 
@@ -385,10 +396,12 @@ class NotificacionController extends Controller
                             $request->body
                         ))
                         ->withData([
-                            'type' => $request->type,
-                            'screen' => $request->screen,
+                            'type' => (string) $request->type,
+                            'screen' => (string) $request->screen,
                             'data' => json_encode($request->data ?? ''),
-                        ]);
+                        ])
+                        ->withAndroidConfig($this->buildAndroidConfig())
+                        ->withApnsConfig($this->buildApnsConfig());
                     $result = $messaging->send($message);
                 } catch (\Exception $e) {
                     if ($this->shouldRemoveTokenFromErrorMessage($e->getMessage()) || $this->shouldRemoveTokenFromErrorClass(get_class($e))) {
@@ -413,10 +426,12 @@ class NotificacionController extends Controller
                         $request->body
                     ))
                     ->withData([
-                        'type' => $request->type,
-                        'screen' => $request->screen,
+                        'type' => (string) $request->type,
+                        'screen' => (string) $request->screen,
                         'data' => json_encode($request->data ?? ''),
-                    ]);
+                    ])
+                    ->withAndroidConfig($this->buildAndroidConfig())
+                    ->withApnsConfig($this->buildApnsConfig());
 
                 $result = $messaging->sendMulticast($message, $tokens);
                 $this->handleMulticastFailures($result, $tokens);
@@ -448,5 +463,15 @@ class NotificacionController extends Controller
                 'error' => $e->getMessage()
             ], 500);
         }
+    }
+
+    private function buildAndroidConfig(): AndroidConfig
+    {
+        return FcmService::defaultAndroidConfig();
+    }
+
+    private function buildApnsConfig(): ApnsConfig
+    {
+        return FcmService::defaultApnsConfig();
     }
 }

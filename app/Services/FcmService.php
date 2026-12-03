@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use Kreait\Firebase\Factory;
+use Kreait\Firebase\Messaging\AndroidConfig;
+use Kreait\Firebase\Messaging\ApnsConfig;
 use Kreait\Firebase\Messaging\CloudMessage;
 use Kreait\Firebase\Messaging\Notification;
 use Kreait\Firebase\Exception\Messaging\NotFound;
@@ -61,9 +63,13 @@ class FcmService
                 'data' => $data
             ]);
 
+            $normalizedData = $this->normalizeData($data);
+
             $message = CloudMessage::withTarget('token', $fcmToken)
                 ->withNotification(Notification::create($title, $body))
-                ->withData($data);
+                ->withData($normalizedData)
+                ->withAndroidConfig($this->buildAndroidConfig())
+                ->withApnsConfig($this->buildApnsConfig());
 
             Log::info('FcmService: Mensaje creado, enviando a Firebase');
 
@@ -135,9 +141,97 @@ class FcmService
         return $results;
     }
 
+    public function sendToTopic(string $topic, string $title, string $body, array $data = [])
+    {
+        $normalizedData = $this->normalizeData($data);
+
+        $message = CloudMessage::withTarget('topic', $topic)
+            ->withNotification(Notification::create($title, $body))
+            ->withData($normalizedData)
+            ->withAndroidConfig($this->buildAndroidConfig())
+            ->withApnsConfig($this->buildApnsConfig());
+
+        return $this->messaging->send($message);
+    }
+
+    public function subscribeToTopic(string $topic, string|array $tokens): array
+    {
+        $tokens = array_values(array_filter(is_array($tokens) ? $tokens : [$tokens]));
+        if (empty($tokens)) {
+            return [];
+        }
+
+        return $this->messaging->subscribeToTopic($topic, $tokens);
+    }
+
+    public function normalizeData(array $data): array
+    {
+        $normalized = [];
+        foreach ($data as $key => $value) {
+            $stringKey = (string) $key;
+            if (is_null($value)) {
+                $normalized[$stringKey] = '';
+            } elseif (is_string($value)) {
+                $normalized[$stringKey] = $value;
+            } elseif (is_bool($value)) {
+                $normalized[$stringKey] = $value ? 'true' : 'false';
+            } elseif (is_scalar($value)) {
+                $normalized[$stringKey] = (string) $value;
+            } else {
+                $normalized[$stringKey] = json_encode($value, JSON_UNESCAPED_UNICODE) ?: '';
+            }
+        }
+
+        return $normalized;
+    }
+
+    public static function defaultAndroidConfig(): AndroidConfig
+    {
+        $notification = [
+            'sound' => 'default',
+            'default_sound' => true,
+            'click_action' => 'FLUTTER_NOTIFICATION_CLICK',
+        ];
+
+        $channelId = config('services.firebase.android_channel_id');
+        if (is_string($channelId) && trim($channelId) !== '') {
+            $notification['channel_id'] = trim($channelId);
+        }
+
+        return AndroidConfig::fromArray([
+            'priority' => 'high',
+            'notification' => $notification,
+        ]);
+    }
+
+    public static function defaultApnsConfig(): ApnsConfig
+    {
+        return ApnsConfig::fromArray([
+            'headers' => [
+                'apns-priority' => '10',
+            ],
+            'payload' => [
+                'aps' => [
+                    'sound' => 'default',
+                    'content-available' => 1,
+                ],
+            ],
+        ]);
+    }
+
+    public function buildAndroidConfig(): AndroidConfig
+    {
+        return self::defaultAndroidConfig();
+    }
+
+    public function buildApnsConfig(): ApnsConfig
+    {
+        return self::defaultApnsConfig();
+    }
+
     private function shouldRemoveTokenFromException(\Throwable $e): bool
     {
-        if ($e instanceof NotFound || $e instanceof InvalidArgument) {
+        if ($e instanceof NotFound) {
             return true;
         }
 
@@ -145,6 +239,7 @@ class FcmService
         $class = strtolower(get_class($e));
 
         if (str_contains($class, 'notfound') ||
+            str_contains($class, 'unregistered') ||
             str_contains($message, 'invalid registration token') ||
             str_contains($message, 'notregistered') ||
             str_contains($message, 'not registered') ||

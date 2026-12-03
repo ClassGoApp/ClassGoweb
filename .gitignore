@@ -51,12 +51,16 @@ storage/app/purifier/
 /.kiro/
 /.vscode/
 /.qodo/
+/Claude outputs/
+/tareas/
 
 # Documentación, notas y scripts locales (no subir al servidor)
 /*.md
 !/README.md
+!/DOCKER.md
 /*.txt
 /*.sql
+*.docx
 
 # Archivos de debug / logs temporales
 /check_users.php

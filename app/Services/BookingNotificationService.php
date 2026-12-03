@@ -41,7 +41,19 @@ class BookingNotificationService
             $this->sendAcceptedNotificationToStudent($booking);
         }
 
-        // Caso 2: Cambio a "Cursando" - Notificar solo al estudiante
+        // Caso 2: Cambio a "Pendiente" - Notificar al tutor sobre nueva solicitud
+        if ($newStatus === 'Pendiente' || $newStatus === '2' || $newStatus === 2) {
+            Log::info('BookingNotificationService: Enviando notificación de solicitud pendiente al tutor');
+            $this->sendPendingNotificationToTutor($booking);
+        }
+
+        // Caso 3: Cambio a "Rechazado" - Notificar al estudiante
+        if ($newStatus === 'Rechazado' || $newStatus === '4' || $newStatus === 4) {
+            Log::info('BookingNotificationService: Enviando notificación de rechazo al estudiante');
+            $this->sendRejectedNotificationToStudent($booking);
+        }
+
+        // Caso 4: Cambio a "Cursando" - Notificar solo al estudiante
         if ($newStatus === 'Cursando' || $newStatus === '6' || $newStatus === 6) {
             Log::info('BookingNotificationService: Enviando notificación de cursando');
             $this->sendCursandoNotificationToStudent($booking);
@@ -94,7 +106,7 @@ class BookingNotificationService
                 'title' => '🎉 ¡Tutoría Aceptada!',
                 'body' => "Tu tutoría con {$notificationData['studentName']} ha sido aceptada para el {$sessionDate}",
                 'data' => [
-                    'booking_id' => $booking->id,
+                    'booking_id' => (string) $booking->id,
                     'type' => 'booking_accepted',
                     'status' => 'Aceptado'
                 ]
@@ -156,7 +168,7 @@ class BookingNotificationService
                 'title' => '✅ Tutoría Aceptada',
                 'body' => "Tu tutoría con {$notificationData['tutorName']} ha sido aceptada para el {$sessionDate}",
                 'data' => [
-                    'booking_id' => $booking->id,
+                    'booking_id' => (string) $booking->id,
                     'type' => 'booking_accepted',
                     'status' => 'Aceptado'
                 ]
@@ -217,7 +229,7 @@ class BookingNotificationService
                 'title' => '🚀 ¡La tutoría está comenzando!',
                 'body' => "Tu sesión con {$notificationData['tutorName']} está por comenzar. ¡Únete ahora!",
                 'data' => [
-                    'booking_id' => $booking->id,
+                    'booking_id' => (string) $booking->id,
                     'type' => 'booking_cursando',
                     'status' => 'Cursando'
                 ]
@@ -232,6 +244,61 @@ class BookingNotificationService
             Log::error('Error al enviar notificación de cursando al estudiante', [
                 'booking_id' => $booking->id,
                 'error' => $e->getMessage()
+            ]);
+        }
+    }
+
+    private function sendPendingNotificationToTutor(SlotBooking $booking): void
+    {
+        try {
+            $tutor = User::with('fcmTokens')->find($booking->tutor_id);
+            if (!$tutor) {
+                return;
+            }
+            $student = User::find($booking->student_id);
+            $studentName = $student ? ($student->profile->full_name ?? 'Estudiante') : 'Estudiante';
+            $sessionDate = $booking->start_time ? date('d/m/Y H:i', strtotime($booking->start_time)) : 'Fecha por confirmar';
+
+            $this->sendPushNotification($tutor, [
+                'title' => '📩 Nueva solicitud de reserva',
+                'body' => "{$studentName} ha solicitado una tutoría para el {$sessionDate}",
+                'data' => [
+                    'booking_id' => (string) $booking->id,
+                    'type' => 'booking_pending',
+                    'status' => 'Pendiente',
+                ],
+            ]);
+        } catch (\Exception $e) {
+            Log::error('Error al enviar notificación de solicitud pendiente al tutor', [
+                'booking_id' => $booking->id,
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    private function sendRejectedNotificationToStudent(SlotBooking $booking): void
+    {
+        try {
+            $student = User::with('fcmTokens')->find($booking->student_id);
+            if (!$student) {
+                return;
+            }
+            $tutor = User::find($booking->tutor_id);
+            $tutorName = $tutor ? ($tutor->profile->full_name ?? 'Tutor') : 'Tutor';
+
+            $this->sendPushNotification($student, [
+                'title' => '❌ Reserva no confirmada',
+                'body' => "Tu solicitud de tutoría con {$tutorName} fue rechazada.",
+                'data' => [
+                    'booking_id' => (string) $booking->id,
+                    'type' => 'booking_rejected',
+                    'status' => 'Rechazado',
+                ],
+            ]);
+        } catch (\Exception $e) {
+            Log::error('Error al enviar notificación de rechazo al estudiante', [
+                'booking_id' => $booking->id,
+                'error' => $e->getMessage(),
             ]);
         }
     }

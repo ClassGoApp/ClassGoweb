@@ -81,9 +81,9 @@
         </div>
 
         <div class="tutorias-popover__footer">
-            <span data-translate="upcoming_tutoring_view_all">
-                    Ver todas mis reservas
-            </span>
+            <a href="/student/bookings" data-translate="upcoming_tutoring_view_all">
+                Ver todas mis reservas
+            </a>
         </div>
     </div>
 </div>

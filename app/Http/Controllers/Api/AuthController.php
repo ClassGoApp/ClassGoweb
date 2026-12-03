@@ -209,13 +209,23 @@ class AuthController extends Controller
     {
         \Log::info('Entró a updateFcmToken', $request->all());
         $request->validate([
-            'user_id' => 'required|exists:users,id',
+            'user_id' => 'nullable|exists:users,id',
             'fcm_token' => 'required|string',
         ]);
         \App\Models\FcmToken::updateOrCreate(
             ['token' => $request->fcm_token],
-            ['user_id' => $request->user_id]
+            ['user_id' => $request->input('user_id')]
         );
+
+        try {
+            $fcmService = new \App\Services\FcmService();
+            $fcmService->subscribeToTopic('mass_notification', $request->fcm_token);
+        } catch (\Throwable $e) {
+            \Log::warning('No se pudo suscribir token al topic mass_notification', [
+                'error' => $e->getMessage(),
+            ]);
+        }
+
         return response()->json(['message' => 'FCM token actualizado correctamente']);
     }
 
@@ -225,14 +235,16 @@ class AuthController extends Controller
             'fcm_token' => 'required|string',
         ]);
 
-        $deleted = \App\Models\FcmToken::where('token', $request->fcm_token)->delete();
+        // Desvincular del usuario para detener alertas personales, manteniendo el dispositivo elegible para promociones
+        $updated = \App\Models\FcmToken::where('token', $request->fcm_token)
+            ->update(['user_id' => null]);
 
         \Log::info('FCM token detach request', [
             'fcm_token' => substr($request->fcm_token, 0, 20) . '...',
-            'deleted' => $deleted
+            'detached' => $updated
         ]);
 
-        return response()->json(['message' => 'FCM token eliminado correctamente']);
+        return response()->json(['message' => 'FCM token desvinculado correctamente']);
     }
 
     /**
