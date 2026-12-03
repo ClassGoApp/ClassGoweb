@@ -185,20 +185,26 @@ class FcmService
         return $normalized;
     }
 
-    public function buildAndroidConfig(): AndroidConfig
+    public static function defaultAndroidConfig(): AndroidConfig
     {
+        $notification = [
+            'sound' => 'default',
+            'default_sound' => true,
+            'click_action' => 'FLUTTER_NOTIFICATION_CLICK',
+        ];
+
+        $channelId = config('services.firebase.android_channel_id');
+        if (is_string($channelId) && trim($channelId) !== '') {
+            $notification['channel_id'] = trim($channelId);
+        }
+
         return AndroidConfig::fromArray([
             'priority' => 'high',
-            'notification' => [
-                'channel_id' => 'classgo_notifications',
-                'sound' => 'default',
-                'default_sound' => true,
-                'click_action' => 'FLUTTER_NOTIFICATION_CLICK',
-            ],
+            'notification' => $notification,
         ]);
     }
 
-    public function buildApnsConfig(): ApnsConfig
+    public static function defaultApnsConfig(): ApnsConfig
     {
         return ApnsConfig::fromArray([
             'headers' => [
@@ -211,6 +217,16 @@ class FcmService
                 ],
             ],
         ]);
+    }
+
+    public function buildAndroidConfig(): AndroidConfig
+    {
+        return self::defaultAndroidConfig();
+    }
+
+    public function buildApnsConfig(): ApnsConfig
+    {
+        return self::defaultApnsConfig();
     }
 
     private function shouldRemoveTokenFromException(\Throwable $e): bool

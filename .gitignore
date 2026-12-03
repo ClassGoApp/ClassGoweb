@@ -46,3 +46,38 @@ storage/app/purifier/
 
 # Excepciones permitidas para logos del sistema
 !/public/images/bancos/*
+
+# Herramientas locales / IDE / IA
+/.kiro/
+/.vscode/
+/.qodo/
+/Claude outputs/
+/tareas/
+
+# Documentación, notas y scripts locales (no subir al servidor)
+/*.md
+!/README.md
+!/DOCKER.md
+/*.txt
+/*.sql
+*.docx
+
+# Archivos de debug / logs temporales
+/check_users.php
+/query.php
+/serializar.php
+/prueba.json
+/error_log
+/public/error_log
+/first()
+/where('role'
+/where('type'
+/public/storage/thumbnails/profile_images/1784744488_dowanload-36x36.jpeg
+
+# Archivos subidos por usuarios: nunca al repositorio
+/public/storage/*/
+/storage/app/public/*/
+/storage/app/receipts/
+/storage/app/profile_images/
+/storage/app/temp/
+/storage/app/storage/
