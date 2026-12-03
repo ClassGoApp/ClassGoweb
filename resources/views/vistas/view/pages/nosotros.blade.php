@@ -41,13 +41,13 @@
                     <span class="nosotros-porcentaje-subtext" data-translate="tutorias_disponibles">
                     </span>
                 </p> --}}
-                    <img src="{{ asset('images/home/models/img1.webp') }}" alt="Misión ClassGo" class="tugo-image">
+                    <img src="{{ asset('images/home/models/img1.webp') }}" alt="Misión ClassGo" class="tugo-image" loading="lazy" decoding="async">
                 </div>
             </div>
 
             <div class="nosotros-vision" id="vision">
                 <div class="vision-image">
-                    <img src="{{ asset('images/home/models/img2.webp') }}" alt="Visión ClassGo" class="tugo-image">
+                    <img src="{{ asset('images/home/models/img2.webp') }}" alt="Visión ClassGo" class="tugo-image" loading="lazy" decoding="async">
                 </div>
                 <div class="nosotros-vision-text fade-right">
                     <h2 class="nosotros-vision-title" data-translate="vision"></h2>
@@ -146,25 +146,11 @@
                                     <div class="alliance-card" id="card-{{ $alianza->id }}">
                                         <div class="logo-circle-container">
                                             <div class="logo-circle" onclick="window.open('{{ $alianza->enlace }}', '_blank')">
-                                                @if ($alianza->imagen)
-                                                    @php
-                                                        $imagePath = storage_path('app/public/' . $alianza->imagen);
-                                                        $imageExists = file_exists($imagePath);
-                                                    @endphp
-
-                                                    @if ($imageExists)
-                                                        @php
-                                                            $imageData = base64_encode(file_get_contents($imagePath));
-                                                            $imageType = pathinfo($imagePath, PATHINFO_EXTENSION);
-                                                            $imageSrc = 'data:image/' . $imageType . ';base64,' . $imageData;
-                                                        @endphp
-                                                        <img src="{{ $imageSrc }}" alt="{{ $alianza->titulo }}">
-                                                    @else
-                                                        <img src="{{ asset('storage/' . $alianza->imagen) }}" alt="{{ $alianza->titulo }}">
-                                                    @endif
-                                                @else
-                                                    <img src="{{ asset('storage/' . $alianza->imagen) }}" alt="{{ $alianza->titulo }}">
-                                                @endif
+                                                <img src="{{ $alianza->imagen ? asset('storage/' . $alianza->imagen) : asset('images/Tugo-rostro.png') }}"
+                                                     alt="{{ $alianza->titulo }}"
+                                                     loading="lazy"
+                                                     decoding="async"
+                                                     onerror="this.onerror=null;this.src='{{ asset('images/Tugo-rostro.png') }}'">
                                             </div>
                                         </div>
                                         <div class="front-footer">
@@ -176,28 +162,12 @@
                                         </div>
                                         <!-- CAPA DE DESCRIPCIÓN  -->
                                         <div class="detail-layer">
-                                            @if ($alianza->imagen)
-                                                @php
-                                                    $imagePath = storage_path('app/public/' . $alianza->imagen);
-                                                    $imageExists = file_exists($imagePath);
-                                                @endphp
-
-                                                @if ($imageExists)
-                                                    @php
-                                                        $imageData = base64_encode(file_get_contents($imagePath));
-                                                        $imageType = pathinfo($imagePath, PATHINFO_EXTENSION);
-                                                        $imageSrc = 'data:image/' . $imageType . ';base64,' . $imageData;
-                                                    @endphp
-                                                    <img src="{{ $imageSrc }}" alt="{{ $alianza->titulo }}"
-                                                        class="detail-watermark">
-                                                @else
-                                                    <img src="{{ asset('storage/' . $alianza->imagen) }}" alt="{{ $alianza->titulo }}"
-                                                        class="detail-watermark">
-                                                @endif
-                                            @else
-                                                <img src="{{ asset('storage/' . $alianza->imagen) }}" alt="{{ $alianza->titulo }}"
-                                                    class="detail-watermark">
-                                            @endif
+                                            <img src="{{ $alianza->imagen ? asset('storage/' . $alianza->imagen) : asset('images/Tugo-rostro.png') }}"
+                                                 alt="{{ $alianza->titulo }}"
+                                                 class="detail-watermark"
+                                                 loading="lazy"
+                                                 decoding="async"
+                                                 onerror="this.onerror=null;this.src='{{ asset('images/Tugo-rostro.png') }}'">
                                             <div class="detail-content">
                                                 <span class="detail-tag" data-translate="alliance_detailed_information">Información Detallada</span>
                                                 <h3 class="mt-1" style="font-family: 'Montserrat', sans-serif; font-weight: 700; font-size: 1.3rem; color: var(--dark-teal); text-align: center; line-height: 1.2;">
@@ -244,32 +214,20 @@
                             <div class="team-member fade-up">
                                 <div class="member-item">
                                     
-                                    {{-- FOTO DEL MIEMBRO (Lógica Base64 Robusta) --}}
+                                    {{-- FOTO DEL MIEMBRO (Ruta directa + carga diferida) --}}
                                     <div class="member-photo-wrapper">
                                         @php
-                                            $imageSrc = asset('images/default-user.png'); // Imagen por defecto
-                                            
-                                            if($member->photo) {
-                                                // 1. Buscamos la ruta física real en el servidor
-                                                $imagePath = storage_path('app/public/' . $member->photo);
-                                                
-                                                // 2. Verificamos si el archivo existe realmente
-                                                if(file_exists($imagePath)) {
-                                                    // 3. Convertimos a Base64
-                                                    $imageData = base64_encode(file_get_contents($imagePath));
-                                                    $imageType = pathinfo($imagePath, PATHINFO_EXTENSION);
-                                                    $imageSrc = 'data:image/' . $imageType . ';base64,' . $imageData;
-                                                } else {
-                                                    // Intento secundario con asset normal si falla el path físico
-                                                    $imageSrc = asset('storage/' . $member->photo);
-                                                }
-                                            }
+                                            $imageSrc = $member->photo
+                                                ? asset('storage/' . $member->photo)
+                                                : asset('images/default-user.png');
                                         @endphp
 
-                                        <img src="{{ $imageSrc }}" 
+                                        <img src="{{ $imageSrc }}"
                                             alt="Foto de {{ $member->name }}"
                                             class="member-photo"
-                                            onerror="this.src='{{ asset('images/Tugo-rostro.png') }}'">
+                                            loading="lazy"
+                                            decoding="async"
+                                            onerror="this.onerror=null;this.src='{{ asset('images/Tugo-rostro.png') }}'">
                                     </div>
 
                                     {{-- RED SOCIAL --}}
