@@ -73,29 +73,9 @@
                                         </td>
                                         <td data-label="{{ __('alianza.image') }}">
                                             @if($single->imagen)
-                                                @php
-                                                    $imagePath = storage_path('app/public/' . $single->imagen);
-                                                    $imageExists = file_exists($imagePath);
-                                                @endphp
-
-                                                @if($imageExists)
-                                                    @php
-                                                        $imageData = base64_encode(file_get_contents($imagePath));
-                                                        $imageType = pathinfo($imagePath, PATHINFO_EXTENSION);
-                                                        $imageSrc = 'data:image/' . $imageType . ';base64,' . $imageData;
-                                                    @endphp
-                                                    <div class="tb-blog-image">
-                                                        <img src="{{ $imageSrc }}" alt="{{ $single->titulo }}" width="80" height="60" style="object-fit: cover; border-radius: 4px;">
-                                                    </div>
-                                                @else
-                                                    {{-- <div class="tb-no-image">
-                                                        <i class="icon-image" style="font-size: 24px; color: #ccc;"></i>
-                                                        <small>{{ __('alianza.file_not_found') }}</small>
-                                                    </div> --}}
-                                                    <div class="tb-blog-image">
-                                                        <img src="{{ asset('storage/' . $single->imagen) }}" width="80" height="60" style="object-fit: cover; border-radius: 4px;" alt="{{ $single->titulo }}" class="client-logo alianza-evento-imagen">
-                                                    </div>
-                                                @endif
+                                                <div class="tb-blog-image">
+                                                    <img src="{{ asset('storage/' . $single->imagen) }}" width="80" height="60" loading="lazy" decoding="async" style="object-fit: cover; border-radius: 4px;" alt="{{ $single->titulo }}" class="client-logo alianza-evento-imagen" onerror="this.onerror=null;this.src='{{ asset('images/Tugo-rostro.png') }}'">
+                                                </div>
                                             @else
                                                 <div class="tb-no-image">
                                                     <i class="icon-image" style="font-size: 24px; color: #ccc;"></i>

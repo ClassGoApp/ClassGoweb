@@ -93,9 +93,12 @@ class BeforeBlogsController extends Controller
         $wordCount = str_word_count(strip_tags($textoCompleto));
         // Calcular tiempo de lectura promedio (200 palabras/minuto)
         $readingTime = ceil($wordCount / 40);
-        $formattedDate = Carbon::parse($blog->created_at)
-            ->locale('es')        // español
-            ->translatedFormat('j \d\e F'); // ejemplo: 25 de Abril
+        // Fecha según el idioma activo (SetLocale lee la cookie selectedLanguage).
+        // En el navegador, translations.js la vuelve a formatear al cambiar de idioma.
+        $createdAt = Carbon::parse($blog->created_at);
+        $formattedDate = $createdAt->copy()
+            ->locale(app()->getLocale())
+            ->translatedFormat('j F Y');
         $topBlogs = Blog::with(['categories', 'tags', 'author'])
             ->where('status', 1)
             ->orderByDesc('views_count')
@@ -103,7 +106,9 @@ class BeforeBlogsController extends Controller
             ->get()
             ->map(function ($blog) {
                 $blog->short_description = Str::words(strip_tags($blog->description), 35, '...');
-                $blog->main_category = $blog->categories->first()?->name ?? 'General';
+                $mainCategory = $blog->categories->first();
+                $blog->main_category = $mainCategory?->name;
+                $blog->main_category_slug = $mainCategory?->slug;
                 $blog->image_url = Storage::url($blog->image);
                 $blog->url = route('blogs.show', $blog->slug ?? $blog->id);
                 return $blog;
@@ -120,6 +125,7 @@ class BeforeBlogsController extends Controller
             'tags'             => $tags,         // colección con id, name
             'updated_at'       => $blog->updated_at,
             'created_at' => $formattedDate, // ya formateada
+            'created_at_iso'   => $createdAt->toDateString(), // para translations.js
             'reading_time' => $readingTime, // minutos
             'views_count'      => $blog->views_count,
             'topBlogs'=>$topBlogs,

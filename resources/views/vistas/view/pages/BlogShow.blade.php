@@ -13,15 +13,27 @@
                 <span class="bread-separator">/</span>
                 <a class="bread" href="{{ route('blogs.index') }}" class="bread-link" data-translate="blog">Blog</a>
                 <span class="bread-separator">/</span>
-                <span class="bread">{{ $categories->first()->name ?? 'Lorem' }}</span>
+                @if ($categories->first())
+                    <span class="bread js-blog-category"
+                        data-category-slug="{{ $categories->first()->slug }}"
+                        data-category-name="{{ $categories->first()->name }}">{{ $categories->first()->name }}</span>
+                @else
+                    <span class="bread" data-translate="blog_category_general">General</span>
+                @endif
             </nav>
         </div>
         <div class="content-blog-individual">
             <nav class="meta-info">
-                <h6 class="meta-desc">{{ $categories->first()->name }}</h6>
+                @if ($categories->first())
+                    <h6 class="meta-desc js-blog-category"
+                        data-category-slug="{{ $categories->first()->slug }}"
+                        data-category-name="{{ $categories->first()->name }}">{{ $categories->first()->name }}</h6>
+                @else
+                    <h6 class="meta-desc" data-translate="blog_category_general">General</h6>
+                @endif
                 <span class="meta-separator"> - </span>
                 <h6 class="meta-desc">
-                    {{ $created_at }}
+                    <time class="js-blog-date" datetime="{{ $created_at_iso }}">{{ $created_at }}</time>
                 </h6>
                 <span class="meta-separator"> - </span>
                 <h6 class="meta-desc">
@@ -140,12 +152,16 @@
 
                     <h4 class="categoria">
                         @if ($blog->main_category)
-                            {{ $blog->main_category }}
+                            <span class="js-blog-category"
+                                data-category-slug="{{ $blog->main_category_slug }}"
+                                data-category-name="{{ $blog->main_category }}">{{ $blog->main_category }}</span>
                         @else
                             <span data-translate="blog_category_general">General</span>
                         @endif
                         /
-                        {{ $blog->created_at ? $blog->created_at->format('d \d\e F \d\e Y') : '' }}
+                        @if ($blog->created_at)
+                            <time class="js-blog-date" datetime="{{ $blog->created_at->toDateString() }}">{{ $blog->created_at->copy()->locale(app()->getLocale())->translatedFormat('j F Y') }}</time>
+                        @endif
                     </h4>
 
                     <div class="title-cards">

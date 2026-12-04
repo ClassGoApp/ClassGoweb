@@ -71,7 +71,9 @@ class BlogsFilter extends Component
         // 5. Obtener y formatear los blogs
         $blogs = $query->get()->map(function ($blog) {
             $blog->short_description = Str::words(strip_tags($blog->description), 35, '...');
-            $blog->main_category = $blog->categories->first()?->name ?? 'General';
+            $mainCategory = $blog->categories->first();
+            $blog->main_category = $mainCategory?->name;
+            $blog->main_category_slug = $mainCategory?->slug;
             $blog->image_url = Storage::url($blog->image);
             $blog->url = route('blogs.show', $blog->slug ?? $blog->id);
             return $blog;
