@@ -888,6 +888,20 @@ var translations = {
     blog_most_recent: "Más recientes",
     blog_most_popular: "Más populares",
     blog_category_general: "General",
+    // Blogs - Categorías (clave: blog_cat_<slug>)
+    blog_cat_technology: "Tecnología",
+    blog_cat_health: "Salud",
+    blog_cat_travel: "Viajes",
+    blog_cat_food: "Comida",
+    blog_cat_lifestyle: "Estilo de vida",
+    blog_cat_business: "Negocios",
+    blog_cat_entertainment: "Entretenimiento",
+    blog_cat_sports: "Deportes",
+    blog_cat_science: "Ciencia",
+    blog_cat_education: "Educación",
+    blog_cat_politics: "Política",
+    blog_cat_culture: "Cultura",
+    blog_cat_art: "Arte",
     blog_no_available: "No hay blogs disponibles.",
     // Blog - Detalle
     blog: "Blog",
@@ -2826,6 +2840,20 @@ var translations = {
     blog_most_recent: "Most recent",
     blog_most_popular: "Most popular",
     blog_category_general: "General",
+    // Blogs - Categories (key: blog_cat_<slug>)
+    blog_cat_technology: "Technology",
+    blog_cat_health: "Health",
+    blog_cat_travel: "Travel",
+    blog_cat_food: "Food",
+    blog_cat_lifestyle: "Lifestyle",
+    blog_cat_business: "Business",
+    blog_cat_entertainment: "Entertainment",
+    blog_cat_sports: "Sports",
+    blog_cat_science: "Science",
+    blog_cat_education: "Education",
+    blog_cat_politics: "Politics",
+    blog_cat_culture: "Culture",
+    blog_cat_art: "Art",
     blog_no_available: "No blogs available.",
     // Blog - Detail
     blog: "Blog",
@@ -4756,6 +4784,20 @@ var translations = {
     blog_most_recent: "Mais recentes",
     blog_most_popular: "Mais populares",
     blog_category_general: "Geral",
+    // Blogs - Categorias (chave: blog_cat_<slug>)
+    blog_cat_technology: "Tecnologia",
+    blog_cat_health: "Saúde",
+    blog_cat_travel: "Viagens",
+    blog_cat_food: "Comida",
+    blog_cat_lifestyle: "Estilo de vida",
+    blog_cat_business: "Negócios",
+    blog_cat_entertainment: "Entretenimento",
+    blog_cat_sports: "Esportes",
+    blog_cat_science: "Ciência",
+    blog_cat_education: "Educação",
+    blog_cat_politics: "Política",
+    blog_cat_culture: "Cultura",
+    blog_cat_art: "Arte",
     blog_no_available: "Não há blogs disponíveis.",
     // Blog - Detalhe
     blog: "Blog",
@@ -5928,6 +5970,8 @@ function selectLanguage(lang, closeDropdown = true) {
     }
   });
 
+  applyBlogTranslations(lang);
+
   document.dispatchEvent(
     new CustomEvent("languageChanged", {
       detail: { lang: lang },
@@ -5935,6 +5979,81 @@ function selectLanguage(lang, closeDropdown = true) {
   );
 
   if (closeDropdown) toggleDropdown();
+}
+
+// ===========================
+// Blog: categorías y fechas
+// ===========================
+
+// Slugs/nombres en español que apuntan a la misma clave blog_cat_<slug>.
+var blogCategoryAliases = {
+  tecnologia: "technology",
+  salud: "health",
+  viajes: "travel",
+  viaje: "travel",
+  comida: "food",
+  alimentacion: "food",
+  estilo_de_vida: "lifestyle",
+  negocios: "business",
+  entretenimiento: "entertainment",
+  deportes: "sports",
+  deporte: "sports",
+  ciencia: "science",
+  ciencias: "science",
+  educacion: "education",
+  politica: "politics",
+  cultura: "culture",
+  arte: "art",
+};
+
+var blogDateLocales = { es: "es-ES", en: "en-US", pt: "pt-BR" };
+
+function normalizeBlogCategoryKey(value) {
+  return String(value || "")
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function getBlogCategoryTranslation(el, dict) {
+  const candidates = [el.dataset.categorySlug, el.dataset.categoryName];
+
+  for (const candidate of candidates) {
+    let key = normalizeBlogCategoryKey(candidate);
+    if (!key) continue;
+    key = blogCategoryAliases[key] || key;
+    if (dict["blog_cat_" + key]) return dict["blog_cat_" + key];
+  }
+
+  return null;
+}
+
+function applyBlogTranslations(lang) {
+  const dict = translations[lang] || translations.es;
+
+  // Si no hay clave para la categoría, se deja el nombre que viene de la BD.
+  document.querySelectorAll(".js-blog-category").forEach((el) => {
+    el.textContent =
+      getBlogCategoryTranslation(el, dict) ||
+      el.dataset.categoryName ||
+      el.textContent;
+  });
+
+  // datetime="YYYY-MM-DD" se formatea en UTC para no correr el día por zona horaria.
+  const formatter = new Intl.DateTimeFormat(blogDateLocales[lang] || "es-ES", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+
+  document.querySelectorAll("time.js-blog-date[datetime]").forEach((el) => {
+    const date = new Date(el.getAttribute("datetime") + "T00:00:00Z");
+    if (!isNaN(date.getTime())) el.textContent = formatter.format(date);
+  });
 }
 
 // ===========================

@@ -6,7 +6,9 @@
                 <option value="" data-translate="blog_select_category">Seleccionar categoría</option>
 
                 @foreach ($categories as $cat)
-                    <option value="{{ $cat->id }}">{{ ucfirst($cat->name) }}</option>
+                    <option value="{{ $cat->id }}" class="js-blog-category"
+                        data-category-slug="{{ $cat->slug }}"
+                        data-category-name="{{ ucfirst($cat->name) }}">{{ ucfirst($cat->name) }}</option>
                 @endforeach
             </select>
 
@@ -81,12 +83,16 @@
 
                 <h4 class="categoria">
                     @if ($blog->main_category)
-                        {{ $blog->main_category }}
+                        <span class="js-blog-category"
+                            data-category-slug="{{ $blog->main_category_slug }}"
+                            data-category-name="{{ $blog->main_category }}">{{ $blog->main_category }}</span>
                     @else
                         <span data-translate="blog_category_general">General</span>
                     @endif
                     /
-                    {{ $blog->created_at ? $blog->created_at->format('d \d\e F \d\e Y') : '' }}
+                    @if ($blog->created_at)
+                        <time class="js-blog-date" datetime="{{ $blog->created_at->toDateString() }}">{{ $blog->created_at->copy()->locale(app()->getLocale())->translatedFormat('j F Y') }}</time>
+                    @endif
                 </h4>
 
                 <div class="title-cards">
