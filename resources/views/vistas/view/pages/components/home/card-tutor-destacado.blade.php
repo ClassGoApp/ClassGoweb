@@ -66,11 +66,10 @@
                                 <span data-translate="view_profile">Ver perfil</span>
                             </button>
 
-                            @auth
-                                @if(auth()->user()->hasRole('student'))
-                                    <livewire:save-button :tutorId="$tutor->id" />
-                                @endif
-                            @endauth
+                            {{-- Invitados: el botón lleva al login. Estudiantes: guarda en favoritos. --}}
+                            @if(auth()->guest() || auth()->user()->hasRole('student'))
+                                <livewire:save-button :tutorId="$tutor->id" :key="'save-tutor-'.$tutor->id" />
+                            @endif
                         </div>
 
                     </div>
