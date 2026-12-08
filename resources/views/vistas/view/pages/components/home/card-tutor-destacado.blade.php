@@ -39,10 +39,18 @@
                         {{-- Estadísticas --}}
                         <div class="tutor-stats">
                             <div class="stat-item">
-                                <div class="stat-value">
-                                    <span class="stat-icon-emoji">⭐</span>{{ number_format($tutor->avg_rating, 1) }}
-                                </div>
-                                <div class="stat-label" data-translate="rating">Calificación</div>
+                                @if((float) $tutor->avg_rating > 0)
+                                    <div class="stat-value">
+                                        <span class="stat-icon-emoji">⭐</span>{{ number_format($tutor->avg_rating, 1) }}
+                                    </div>
+                                    <div class="stat-label" data-translate="rating">Calificación</div>
+                                @else
+                                    {{-- Sin reseñas: etiqueta "Nuevo" en lugar de 0.0 --}}
+                                    <div class="stat-value">
+                                        <span data-translate="tutor_new_badge" style="background:#22c55e;color:#fff;border-radius:999px;padding:1px 8px;font-size:12px;">Nuevo</span>
+                                    </div>
+                                    <div class="stat-label" data-translate="tutor_no_reviews">Sin reseñas</div>
+                                @endif
                             </div>
 
                             <div class="stat-item">
