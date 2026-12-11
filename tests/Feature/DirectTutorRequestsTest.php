@@ -202,8 +202,31 @@ class DirectTutorRequestsTest extends TestCase
             'tutor_token' => 'tut_cnt_1',
             'status' => 'countered_by_tutor',
             'current_date' => $newDate,
-            'current_time' => '15:30',
+            'current_time' => '03:30 PM - 04:10 PM',
             'current_duration' => '40 min',
+        ]);
+    }
+
+    public function test_api_counter_direct_request_normalizes_mobile_format(): void
+    {
+        Mail::fake();
+        $this->seedTutorStudentAndRequest('tut_api_1', 'stu_api_1');
+
+        $newDate = now()->addDays(2)->toDateString();
+        $res = $this->postJson('/api/solicitud-clase/tut_api_1/contraofertar', [
+            'counter_date' => $newDate,
+            'counter_time' => '02:30 PM - 03:30 PM',
+            'counter_duration' => '60 minutos (1h)',
+            'note' => 'Desde móvil',
+        ]);
+        $res->assertStatus(200)->assertJson(['success' => true]);
+
+        $this->assertDatabaseHas('tutor_requests', [
+            'tutor_token' => 'tut_api_1',
+            'status' => 'countered_by_tutor',
+            'current_date' => $newDate,
+            'current_time' => '02:30 PM - 03:30 PM',
+            'current_duration' => '1 hora',
         ]);
     }
 }

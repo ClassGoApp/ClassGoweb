@@ -7,7 +7,6 @@ use App\Jobs\SendNotificationJob;
 use App\Models\Code;
 use App\Models\User;
 use Illuminate\Auth\Events\PasswordReset;
-use Illuminate\Auth\Events\Registered;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
@@ -50,7 +49,7 @@ class RegisterService
         dispatch(new SendNotificationJob('registration', $user, $emailData));
         $admin = User::admin();
 
-            if ($admin instanceof User) {
+        if ($admin instanceof User) {
             dispatch(new SendNotificationJob('registration', $admin, $emailData));
         }
         $user->token = $user->createToken('learnen')->plainTextToken;

@@ -5,6 +5,7 @@ namespace Tests\Unit;
 use App\Jobs\SendNotificationJob;
 use App\Notifications\EmailNotification;
 use App\Services\FcmService;
+use App\Services\SlotBookingService;
 use Illuminate\Notifications\AnonymousNotifiable;
 use Kreait\Firebase\Messaging\AndroidConfig;
 use Kreait\Firebase\Messaging\ApnsConfig;
@@ -43,18 +44,26 @@ class CriticalFixesTest extends TestCase
         $reflection = new ReflectionClass(FcmService::class);
         $service = $reflection->newInstanceWithoutConstructor();
 
-        $android = $service->buildAndroidConfig();
+        config(['services.firebase.android_channel_id' => null]);
+
+        $androidWithoutChannel = $service->buildAndroidConfig();
         $apns = $service->buildApnsConfig();
 
-        $this->assertInstanceOf(AndroidConfig::class, $android);
+        $this->assertInstanceOf(AndroidConfig::class, $androidWithoutChannel);
         $this->assertInstanceOf(ApnsConfig::class, $apns);
 
-        $androidArray = $android->jsonSerialize();
+        $androidArray = $androidWithoutChannel->jsonSerialize();
         $apnsArray = $apns->jsonSerialize();
 
         $this->assertSame('high', $androidArray['priority']);
-        $this->assertSame('classgo_notifications', $androidArray['notification']['channel_id']);
+        $this->assertArrayNotHasKey('channel_id', $androidArray['notification']);
+        $this->assertSame('FLUTTER_NOTIFICATION_CLICK', $androidArray['notification']['click_action']);
         $this->assertSame('10', $apnsArray['headers']['apns-priority']);
+
+        config(['services.firebase.android_channel_id' => 'classgo_alerts_v2']);
+
+        $androidWithChannel = $service->buildAndroidConfig()->jsonSerialize();
+        $this->assertSame('classgo_alerts_v2', $androidWithChannel['notification']['channel_id']);
     }
 
     public function test_send_notification_job_has_retry_and_backoff_configured(): void
@@ -95,5 +104,32 @@ class CriticalFixesTest extends TestCase
         ], $mailMessage->view);
         $this->assertSame(['no-reply@classgoapp.com', 'Soporte ClassGo'], $mailMessage->from);
         $this->assertSame([['otro@gmail.com', 'Soporte ClassGo']], $mailMessage->replyTo);
+    }
+
+    public function test_tutor_request_schedule_normalizes_12h_24h_ranges_and_durations(): void
+    {
+        // 24h desde web -> rango 12h canónico compatible con Web y Flutter
+        $from24h = SlotBookingService::normalizeTutorRequestSchedule('2026-12-10', '15:30', '40 min');
+        $this->assertSame('15:30', $from24h['start_time_24h']);
+        $this->assertSame('03:30 PM - 04:10 PM', $from24h['formatted_time']);
+        $this->assertSame(40, $from24h['duration_minutes']);
+        $this->assertSame('40 min', $from24h['duration_label']);
+
+        // Rango 12h + etiqueta móvil desde Flutter -> mantiene 24h PM (no 02:30 AM) y etiqueta estándar
+        $fromMobile = SlotBookingService::normalizeTutorRequestSchedule('2026-12-10', '02:30 PM - 03:30 PM', '60 minutos (1h)');
+        $this->assertSame('14:30', $fromMobile['start_time_24h']);
+        $this->assertSame('02:30 PM - 03:30 PM', $fromMobile['formatted_time']);
+        $this->assertSame(60, $fromMobile['duration_minutes']);
+        $this->assertSame('1 hora', $fromMobile['duration_label']);
+
+        // Medianoche y mediodía en 12h
+        $midnight = SlotBookingService::normalizeTutorRequestSchedule('2026-12-10', '12:00 AM', '20 min');
+        $this->assertSame('00:00', $midnight['start_time_24h']);
+        $this->assertSame('12:00 AM - 12:20 AM', $midnight['formatted_time']);
+
+        $noon = SlotBookingService::normalizeTutorRequestSchedule('2026-12-10', '12:00 PM', '80 minutos (1h 20m)');
+        $this->assertSame('12:00', $noon['start_time_24h']);
+        $this->assertSame('12:00 PM - 01:20 PM', $noon['formatted_time']);
+        $this->assertSame('1h 20m', $noon['duration_label']);
     }
 }

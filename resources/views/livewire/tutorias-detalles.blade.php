@@ -32,6 +32,15 @@
         </div>
     @endif
 
+    @if(auth()->user()?->hasRole('tutor'))
+        <div x-data="{ feedbackMsg: '' }"
+             @direct-request-feedback.window="feedbackMsg = $event.detail.message; setTimeout(() => { feedbackMsg = ''; }, 5000)">
+            <template x-if="feedbackMsg">
+                <div style="margin-bottom: 14px; padding: 10px 14px; border-radius: 10px; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; font-size: 0.88rem; font-weight: 600;" x-text="feedbackMsg"></div>
+            </template>
+        </div>
+    @endif
+
     @if(auth()->user()?->hasRole('tutor') && isset($directRequests) && $directRequests->isNotEmpty())
         <div class="cg-direct-requests-card"
              x-data="{
@@ -43,7 +52,7 @@
                 counterDuration: '20 min',
                 counterNote: '',
                 errorMsg: '',
-                async respondRequest(url, payload = null) {
+                async respondRequest(url, payload = null, successText = '') {
                     this.errorMsg = '';
                     try {
                         const res = await fetch(url, {
@@ -61,6 +70,11 @@
                             return false;
                         }
                         this.counterModalOpen = false;
+                        if (successText || data.message) {
+                            window.dispatchEvent(new CustomEvent('direct-request-feedback', {
+                                detail: { message: successText || data.message }
+                            }));
+                        }
                         this.$wire.$refresh();
                         return true;
                     } catch (e) {
@@ -70,10 +84,10 @@
                         this.loadingToken = null;
                     }
                 },
-                openCounter(token, date, time, duration) {
+                openCounter(token, date, time24h, duration) {
                     this.counterToken = token;
                     this.counterDate = date || '';
-                    this.counterTime = (time || '').slice(0, 5);
+                    this.counterTime = time24h || '';
                     this.counterDuration = duration || '20 min';
                     this.counterNote = '';
                     this.errorMsg = '';
@@ -112,11 +126,11 @@
                                     @if($formattedDate)
                                         · {{ $isToday ? 'Hoy, ' : '' }}{{ $formattedDate }}
                                     @endif
-                                    @if($req->current_time)
-                                        · {{ $req->current_time }}
+                                    @if(!empty($req->display_time))
+                                        · {{ $req->display_time }}
                                     @endif
-                                    @if($req->current_duration)
-                                        ({{ $req->current_duration }})
+                                    @if(!empty($req->duration_label))
+                                        ({{ $req->duration_label }})
                                     @endif
                                 </div>
                                 @if(!empty($req->note))
@@ -127,20 +141,20 @@
 
                         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                             <button type="button"
-                                    :disabled="loadingToken === '{{ $req->tutor_token }}'"
-                                    @click="loadingToken = '{{ $req->tutor_token }}'; respondRequest('{{ route('tutor-request.reject', $req->tutor_token) }}')"
+                                    :disabled="loadingToken === {{ \Illuminate\Support\Js::from($req->tutor_token) }}"
+                                    @click="if (!confirm('¿Seguro que deseas rechazar esta solicitud de tutoría?')) return; loadingToken = {{ \Illuminate\Support\Js::from($req->tutor_token) }}; respondRequest({{ \Illuminate\Support\Js::from(route('tutor-request.reject', $req->tutor_token)) }}, null, 'Solicitud rechazada correctamente.')"
                                     style="padding: 6px 12px; border-radius: 8px; border: 1px solid #cbd5e1; background: #ffffff; color: #334155; font-size: 0.84rem; font-weight: 600; cursor: pointer;">
                                 Rechazar
                             </button>
                             <button type="button"
-                                    :disabled="loadingToken === '{{ $req->tutor_token }}'"
-                                    @click="openCounter('{{ $req->tutor_token }}', '{{ $req->current_date }}', '{{ $req->current_time }}', '{{ $req->current_duration }}')"
+                                    :disabled="loadingToken === {{ \Illuminate\Support\Js::from($req->tutor_token) }}"
+                                    @click="openCounter({{ \Illuminate\Support\Js::from($req->tutor_token) }}, {{ \Illuminate\Support\Js::from($req->current_date) }}, {{ \Illuminate\Support\Js::from($req->start_time_24h) }}, {{ \Illuminate\Support\Js::from($req->duration_label) }})"
                                     style="padding: 6px 12px; border-radius: 8px; border: none; background: #f97316; color: #ffffff; font-size: 0.84rem; font-weight: 600; cursor: pointer;">
                                 Contraofertar
                             </button>
                             <button type="button"
-                                    :disabled="loadingToken === '{{ $req->tutor_token }}'"
-                                    @click="loadingToken = '{{ $req->tutor_token }}'; respondRequest('{{ route('tutor-request.accept', $req->tutor_token) }}')"
+                                    :disabled="loadingToken === {{ \Illuminate\Support\Js::from($req->tutor_token) }}"
+                                    @click="loadingToken = {{ \Illuminate\Support\Js::from($req->tutor_token) }}; respondRequest({{ \Illuminate\Support\Js::from(route('tutor-request.accept', $req->tutor_token)) }}, null, 'Solicitud aceptada. Se notificó al estudiante para completar el pago.')"
                                     style="padding: 6px 14px; border-radius: 8px; border: none; background: #219ebc; color: #ffffff; font-size: 0.84rem; font-weight: 600; cursor: pointer;">
                                 Aceptar
                             </button>
@@ -155,23 +169,27 @@
                 <div @click.away="counterModalOpen = false"
                      style="background: #ffffff; border-radius: 12px; width: 100%; max-width: 420px; padding: 20px; box-shadow: 0 20px 40px rgba(0,0,0,0.2);">
                     <h4 style="margin: 0 0 12px 0; font-size: 1.05rem; font-weight: 700; color: #0f172a;">Contraofertar horario</h4>
-                    <form @submit.prevent="loadingToken = counterToken; respondRequest('{{ url('/solicitud-clase') }}/' + counterToken + '/contraofertar', { counter_date: counterDate, counter_time: counterTime, counter_duration: counterDuration, note: counterNote })">
+                    <form @submit.prevent="loadingToken = counterToken; respondRequest('{{ url('/solicitud-clase') }}/' + counterToken + '/contraofertar', { counter_date: counterDate, counter_time: counterTime, counter_duration: counterDuration, note: counterNote }, 'Contraoferta enviada al estudiante.')">
                         <div style="display: flex; flex-direction: column; gap: 10px;">
                             <div>
                                 <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #334155; margin-bottom: 4px;">Fecha</label>
-                                <input type="date" x-model="counterDate" required style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px;">
+                                <input type="date" x-model="counterDate" min="{{ now()->toDateString() }}" required style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px;">
                             </div>
                             <div>
-                                <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #334155; margin-bottom: 4px;">Hora</label>
+                                <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #334155; margin-bottom: 4px;">Hora de inicio</label>
                                 <input type="time" x-model="counterTime" required style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px;">
                             </div>
                             <div>
                                 <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #334155; margin-bottom: 4px;">Duración</label>
-                                <input type="text" x-model="counterDuration" required placeholder="Ej: 40 min" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px;">
+                                <select x-model="counterDuration" required style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; background: #ffffff;">
+                                    @foreach($directRequestDurationOptions ?? ['20 min', '40 min', '1 hora', '1h 20m', '1h 40m', '2 horas'] as $durationOpt)
+                                        <option value="{{ $durationOpt }}">{{ $durationOpt }}</option>
+                                    @endforeach
+                                </select>
                             </div>
                             <div>
                                 <label style="display: block; font-size: 0.82rem; font-weight: 600; color: #334155; margin-bottom: 4px;">Nota (opcional)</label>
-                                <textarea x-model="counterNote" rows="2" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px;"></textarea>
+                                <textarea x-model="counterNote" rows="2" maxlength="300" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px;"></textarea>
                             </div>
                         </div>
                         <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;">

@@ -51,5 +51,6 @@ return [
 
     'firebase' => [
         'credentials' => env('FIREBASE_CREDENTIALS'),
+        'android_channel_id' => env('FCM_ANDROID_CHANNEL_ID'),
     ]
 ];

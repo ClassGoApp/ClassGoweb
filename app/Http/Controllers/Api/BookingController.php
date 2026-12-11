@@ -810,55 +810,33 @@ class BookingController extends Controller
         $meetingLink = null;
         if (in_array($request->status, ['accepted', 'countered_by_tutor', 'paid'])) {
             try {
-                $durationMins = 20;
-                $dur = strtolower($request->current_duration);
-                if (strpos($dur, '20') !== false) $durationMins = 20;
-                elseif (strpos($dur, '40') !== false) $durationMins = 40;
-                elseif (strpos($dur, '1 hora') !== false || $dur === '1h' || strpos($dur, '60') !== false) $durationMins = 60;
-                elseif (strpos($dur, '1h 20') !== false || strpos($dur, '1h 20m') !== false || strpos($dur, '80') !== false) $durationMins = 80;
-                elseif (strpos($dur, '1h 40') !== false || strpos($dur, '1h 40m') !== false || strpos($dur, '100') !== false) $durationMins = 100;
-                elseif (strpos($dur, '2 hora') !== false || $dur === '2h' || strpos($dur, '120') !== false) $durationMins = 120;
+                $schedule = SlotBookingService::normalizeTutorRequestSchedule(
+                    $request->current_date,
+                    $request->current_time,
+                    $request->current_duration
+                );
+                $startAt = $schedule['start_at'];
+                $endAt = $schedule['end_at'];
 
-                $timeStr = trim($request->current_time);
-                if (strpos($timeStr, ' - ') !== false) {
-                    list($startStr, $endStr) = explode(' - ', $timeStr);
-                } else {
-                    $startStr = $timeStr;
-                }
-
-                $startStr = trim($startStr);
-                if (preg_match('/^(\d+):(\d+)\s*(AM|PM)$/i', $startStr, $matches)) {
-                    $hours = (int)$matches[1];
-                    $minutes = (int)$matches[2];
-                    $ampm = strtoupper($matches[3]);
-                    if ($ampm === 'PM' && $hours !== 12) $hours += 12;
-                    if ($ampm === 'AM' && $hours === 12) $hours = 0;
-                } else {
-                    list($hours, $minutes) = explode(':', $startStr);
-                    $hours = (int)$hours;
-                    $minutes = (int)$minutes;
-                }
-
-                $startAt = Carbon::parse($request->current_date)->setTime($hours, $minutes, 0);
-                $endAt = $startAt->copy()->addMinutes($durationMins);
-
-                if ($request->status === 'paid') {
-                    $booking = DB::table('slot_bookings')
-                        ->where('student_id', $request->student_id)
-                        ->where('tutor_id', $request->tutor_id)
-                        ->where('start_time', $startAt->toDateTimeString())
-                        ->first();
-                    if ($booking) {
-                        $meetingLink = $booking->meeting_link;
+                if ($startAt && $endAt) {
+                    if ($request->status === 'paid') {
+                        $booking = DB::table('slot_bookings')
+                            ->where('student_id', $request->student_id)
+                            ->where('tutor_id', $request->tutor_id)
+                            ->where('start_time', $startAt->toDateTimeString())
+                            ->first();
+                        if ($booking) {
+                            $meetingLink = $booking->meeting_link;
+                        }
+                    } else {
+                        $isSlotBooked = DB::table('slot_bookings')
+                            ->where('tutor_id', $request->tutor_id)
+                            ->whereIn('status', [1, 2, 6])
+                            ->where(function ($query) use ($startAt, $endAt) {
+                                $query->where('start_time', '<', $endAt->toDateTimeString())
+                                      ->where('end_time', '>', $startAt->toDateTimeString());
+                            })->exists();
                     }
-                } else {
-                    $isSlotBooked = DB::table('slot_bookings')
-                        ->where('tutor_id', $request->tutor_id)
-                        ->whereIn('status', [0, 1])
-                        ->where(function($query) use ($startAt, $endAt) {
-                            $query->where('start_time', '<', $endAt->toDateTimeString())
-                                  ->where('end_time', '>', $startAt->toDateTimeString());
-                        })->exists();
                 }
             } catch (\Throwable $e) {
                 // Ignore parse errors, default false
@@ -1081,11 +1059,19 @@ class BookingController extends Controller
         $role = ($tRequest->tutor_token === $token) ? 'tutor' : 'student';
         $newStatus = ($role === 'tutor') ? 'countered_by_tutor' : 'countered_by_student';
 
+        $normalized = SlotBookingService::normalizeTutorRequestSchedule(
+            $request->counter_date,
+            $request->counter_time,
+            $request->counter_duration
+        );
+        $normalizedTime = $normalized['formatted_time'] ?: $request->counter_time;
+        $normalizedDuration = $normalized['duration_label'];
+
         DB::table('tutor_requests')->where('id', $tRequest->id)->update([
             'status'           => $newStatus,
             'current_date'     => $request->counter_date,
-            'current_time'     => $request->counter_time,
-            'current_duration' => $request->counter_duration,
+            'current_time'     => $normalizedTime,
+            'current_duration' => $normalizedDuration,
             'note'             => $request->note ?? '',
             'updated_at'       => now(),
         ]);
@@ -1119,8 +1105,8 @@ class BookingController extends Controller
                     'senderName'      => $senderName,
                     'subjectName'     => $subjectName,
                     'counterDate'     => $request->counter_date,
-                    'counterTime'     => $request->counter_time,
-                    'counterDuration' => $request->counter_duration,
+                    'counterTime'     => $normalizedTime,
+                    'counterDuration' => $normalizedDuration,
                     'note'            => $request->note ?? '',
                     'actionUrl'       => $actionUrl,
                 ],
@@ -1157,8 +1143,8 @@ class BookingController extends Controller
                             'token' => $recipientToken,
                             'status' => $newStatus,
                             'date' => $request->counter_date,
-                            'time' => $request->counter_time,
-                            'duration' => $request->counter_duration,
+                            'time' => $normalizedTime,
+                            'duration' => $normalizedDuration,
                             'note' => $request->note ?? '',
                         ]),
                     ]

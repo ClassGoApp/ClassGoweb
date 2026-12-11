@@ -292,6 +292,7 @@ public function saveFileEvent(
         }
 
         $directRequests = collect();
+        $directRequestDurationOptions = array_keys(SlotBookingService::directRequestDurationOptions());
 
         if ($authUser && $authUser->hasRole('tutor')) {
             $directRequests = DB::table('tutor_requests as tr')
@@ -312,7 +313,20 @@ public function saveFileEvent(
                     'sp.first_name as student_first_name',
                     'sp.last_name as student_last_name',
                     'sp.image as student_image',
-                ]);
+                ])
+                ->map(function ($req) use ($directRequestDurationOptions) {
+                    $schedule = SlotBookingService::normalizeTutorRequestSchedule(
+                        $req->current_date,
+                        $req->current_time,
+                        $req->current_duration
+                    );
+                    $req->start_time_24h = $schedule['start_time_24h'];
+                    $req->display_time = $schedule['formatted_time'] ?: $req->current_time;
+                    $req->duration_label = in_array($schedule['duration_label'], $directRequestDurationOptions, true)
+                        ? $schedule['duration_label']
+                        : '20 min';
+                    return $req;
+                });
         }
 
         return view('livewire.tutorias-detalles', [
@@ -320,6 +334,7 @@ public function saveFileEvent(
             'selectedBooking' => $this->selectedBooking,
             'googleCalendarStatus' => $googleCalendarStatus,
             'directRequests' => $directRequests,
+            'directRequestDurationOptions' => $directRequestDurationOptions,
         ])->layout('layouts.app');
     }
 

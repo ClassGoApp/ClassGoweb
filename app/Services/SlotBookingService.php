@@ -4,6 +4,7 @@
 namespace App\Services;
 
 use App\Services\interfaces;
+use Carbon\Carbon;
 use App\Models\User;
 use App\Models\SlotBooking;
 use App\Models\UserSubjectSlot;
@@ -337,5 +338,204 @@ public function getSlotBookingsTutor(): Collection
             ->sum('session_fee');
 
         return $total * 0.20; //20% de comision
+    }
+
+    /**
+     * Opciones estándar de duración (bloques de 20 min) para solicitudes directas.
+     *
+     * @return array<string, int>
+     */
+    public static function directRequestDurationOptions(): array
+    {
+        return [
+            '20 min'  => 20,
+            '40 min'  => 40,
+            '1 hora'  => 60,
+            '1h 20m'  => 80,
+            '1h 40m'  => 100,
+            '2 horas' => 120,
+        ];
+    }
+
+    /**
+     * Convierte cualquier etiqueta de duración (web o móvil) a minutos.
+     */
+    public static function parseDurationToMinutes(?string $duration): ?int
+    {
+        $dur = strtolower(trim((string) $duration));
+        if ($dur === '') {
+            return null;
+        }
+
+        // Formatos explícitos con minutos primero (ej: "40 min", "60 minutos (1h)", "80 minutos (1h 20m)")
+        if (preg_match('/^(\d+)\s*(?:min|minutos?)\b/i', $dur, $m)) {
+            $mins = (int) $m[1];
+            return $mins > 0 ? $mins : null;
+        }
+
+        // Formatos con horas y minutos opcionales (ej: "1 hora", "1h 20m", "2 horas", "1h 40 min")
+        if (str_contains($dur, 'h') || str_contains($dur, 'hora')) {
+            $hours = 0;
+            $mins = 0;
+            if (preg_match('/(\d+)\s*(?:horas?|h)\b/i', $dur, $hm)) {
+                $hours = (int) $hm[1];
+            }
+            if (preg_match('/(\d+)\s*(?:minutos?|min|m)\b/i', $dur, $mm)) {
+                $mins = (int) $mm[1];
+            }
+            $total = ($hours * 60) + $mins;
+            return $total > 0 ? $total : null;
+        }
+
+        if (preg_match('/(\d+)/', $dur, $nm)) {
+            $mins = (int) $nm[1];
+            return $mins > 0 ? $mins : null;
+        }
+
+        return null;
+    }
+
+    /**
+     * Devuelve la etiqueta canónica de duración compatible con Web y Flutter.
+     */
+    public static function formatDurationLabel(int $minutes): string
+    {
+        if ($minutes <= 0) {
+            return '20 min';
+        }
+
+        $known = array_flip(self::directRequestDurationOptions());
+        if (isset($known[$minutes])) {
+            return $known[$minutes];
+        }
+
+        if ($minutes < 60) {
+            return "{$minutes} min";
+        }
+
+        $hours = intdiv($minutes, 60);
+        $rem = $minutes % 60;
+
+        if ($rem === 0) {
+            return $hours === 1 ? '1 hora' : "{$hours} horas";
+        }
+
+        return "{$hours}h {$rem}m";
+    }
+
+    /**
+     * Parsea una hora en formato 12h ("02:30 PM") o 24h ("14:30" / "14:30:00") a minutos desde 00:00.
+     */
+    public static function parseTimePartToMinutes(?string $timePart): ?int
+    {
+        $str = trim((string) $timePart);
+        if ($str === '') {
+            return null;
+        }
+
+        if (!preg_match('/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i', $str, $m)) {
+            return null;
+        }
+
+        $hours = (int) $m[1];
+        $minutes = (int) $m[2];
+        $ampm = isset($m[3]) && $m[3] !== '' ? strtoupper($m[3]) : null;
+
+        if ($minutes < 0 || $minutes > 59) {
+            return null;
+        }
+
+        if ($ampm !== null) {
+            if ($hours < 1 || $hours > 12) {
+                return null;
+            }
+            if ($ampm === 'PM' && $hours !== 12) {
+                $hours += 12;
+            } elseif ($ampm === 'AM' && $hours === 12) {
+                $hours = 0;
+            }
+        } elseif ($hours < 0 || $hours > 23) {
+            return null;
+        }
+
+        return ($hours * 60) + $minutes;
+    }
+
+    /**
+     * Normaliza fecha, hora (12h, 24h o rango) y duración de una tutor_request
+     * a un formato canónico único para Backend, Web y Flutter.
+     *
+     * @return array{
+     *     start_time_24h: string,
+     *     formatted_time: string,
+     *     duration_minutes: int,
+     *     duration_label: string,
+     *     start_at: ?Carbon,
+     *     end_at: ?Carbon
+     * }
+     */
+    public static function normalizeTutorRequestSchedule(?string $date, ?string $time, ?string $duration = null): array
+    {
+        $rawTime = trim((string) $time);
+        $startMins = null;
+        $endMins = null;
+
+        if ($rawTime !== '') {
+            $parts = preg_split('/\s*-\s*/', $rawTime, 2);
+            $startMins = self::parseTimePartToMinutes($parts[0] ?? '');
+            if (isset($parts[1])) {
+                $endMins = self::parseTimePartToMinutes($parts[1]);
+            }
+        }
+
+        $durationMinutes = self::parseDurationToMinutes($duration);
+        if ($durationMinutes === null && $startMins !== null && $endMins !== null) {
+            $diff = $endMins - $startMins;
+            if ($diff < 0) {
+                $diff += 24 * 60;
+            }
+            if ($diff > 0) {
+                $durationMinutes = $diff;
+            }
+        }
+        $durationMinutes = $durationMinutes ?? 20;
+        $durationLabel = self::formatDurationLabel($durationMinutes);
+
+        $startTime24h = '';
+        $formattedTime = $rawTime;
+        $startAt = null;
+        $endAt = null;
+
+        if ($startMins !== null) {
+            $hours = intdiv($startMins, 60);
+            $mins = $startMins % 60;
+            $startTime24h = sprintf('%02d:%02d', $hours, $mins);
+
+            try {
+                $baseDate = !empty($date) ? Carbon::parse($date) : Carbon::today();
+                $startCarbon = $baseDate->copy()->setTime($hours, $mins, 0);
+                $endCarbon = $startCarbon->copy()->addMinutes($durationMinutes);
+                $formattedTime = $startCarbon->format('h:i A') . ' - ' . $endCarbon->format('h:i A');
+
+                if (!empty($date)) {
+                    $startAt = $startCarbon;
+                    $endAt = $endCarbon;
+                }
+            } catch (\Throwable $e) {
+                // Si la fecha no se puede parsear, igual formatear el rango horario con fecha de hoy
+                $startCarbon = Carbon::today()->setTime($hours, $mins, 0);
+                $endCarbon = $startCarbon->copy()->addMinutes($durationMinutes);
+                $formattedTime = $startCarbon->format('h:i A') . ' - ' . $endCarbon->format('h:i A');
+            }
+        }
+
+        return [
+            'start_time_24h'   => $startTime24h,
+            'formatted_time'   => $formattedTime,
+            'duration_minutes' => $durationMinutes,
+            'duration_label'   => $durationLabel,
+            'start_at'         => $startAt,
+            'end_at'           => $endAt,
+        ];
     }
 }

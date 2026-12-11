@@ -10,6 +10,7 @@ use Kreait\Firebase\Messaging\ApnsConfig;
 use Kreait\Firebase\Messaging\CloudMessage;
 use Kreait\Firebase\Messaging\Notification;
 use App\Models\FcmToken;
+use App\Services\FcmService;
 use Kreait\Firebase\Factory;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\DB;
@@ -466,29 +467,11 @@ class NotificacionController extends Controller
 
     private function buildAndroidConfig(): AndroidConfig
     {
-        return AndroidConfig::fromArray([
-            'priority' => 'high',
-            'notification' => [
-                'channel_id' => 'classgo_notifications',
-                'sound' => 'default',
-                'default_sound' => true,
-                'click_action' => 'FLUTTER_NOTIFICATION_CLICK',
-            ],
-        ]);
+        return FcmService::defaultAndroidConfig();
     }
 
     private function buildApnsConfig(): ApnsConfig
     {
-        return ApnsConfig::fromArray([
-            'headers' => [
-                'apns-priority' => '10',
-            ],
-            'payload' => [
-                'aps' => [
-                    'sound' => 'default',
-                    'content-available' => 1,
-                ],
-            ],
-        ]);
+        return FcmService::defaultApnsConfig();
     }
 }
