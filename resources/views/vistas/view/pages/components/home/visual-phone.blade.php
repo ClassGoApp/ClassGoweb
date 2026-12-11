@@ -1,4 +1,4 @@
-<img class="visual-phone" src="{{ asset('images/home/telefono.webp') }}" alt="">
+<img class="visual-phone" src="{{ asset('images/home/telefono.webp') }}" alt="Teléfono con la app de ClassGo">
 
 <div class="visual-wrapper">
 </div>

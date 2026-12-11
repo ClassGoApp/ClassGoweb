@@ -1,6 +1,6 @@
-<h1 class="header-main__title fade-up">
+<h2 class="header-main__title fade-up">
     <span data-translate="buscar_tutor_txt1"></span>
-</h1>
+</h2>
 <p class="header-main__subtitle_ligth fade-up" data-translate="buscar_tutor_txt2"></p>
 <div class="buscar-tutor-wrapper fade-up">
     @livewire('buscar-tutor')

@@ -45,13 +45,13 @@
 <div id="modal-encuesta-overlay" class="encuesta-overlay-fixed">
     <div class="encuesta-modal-card">
 
-        <button class="btn-corner btn-back" id="btn-encuesta-back">
+        <button class="btn-corner btn-back" id="btn-encuesta-back" aria-label="Volver">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M15 18l-6-6 6-6" />
             </svg>
         </button>
 
-        <button class="btn-corner btn-close close-modal-btn">
+        <button class="btn-corner btn-close close-modal-btn" aria-label="Cerrar">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M18 6L6 18M6 6l12 12" />
             </svg>
@@ -99,27 +99,27 @@
                 </div>
 
                 <div class="stars-container" id="rating-container-js">
-                    <button class="star-btn" data-val="1">
+                    <button class="star-btn" data-val="1" aria-label="1 estrella">
                         <svg viewBox="0 0 24 24">
                             <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" />
                         </svg>
                     </button>
-                    <button class="star-btn" data-val="2">
+                    <button class="star-btn" data-val="2" aria-label="2 estrellas">
                         <svg viewBox="0 0 24 24">
                             <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" />
                         </svg>
                     </button>
-                    <button class="star-btn" data-val="3">
+                    <button class="star-btn" data-val="3" aria-label="3 estrellas">
                         <svg viewBox="0 0 24 24">
                             <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" />
                         </svg>
                     </button>
-                    <button class="star-btn" data-val="4">
+                    <button class="star-btn" data-val="4" aria-label="4 estrellas">
                         <svg viewBox="0 0 24 24">
                             <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" />
                         </svg>
                     </button>
-                    <button class="star-btn" data-val="5">
+                    <button class="star-btn" data-val="5" aria-label="5 estrellas">
                         <svg viewBox="0 0 24 24">
                             <path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" />
                         </svg>

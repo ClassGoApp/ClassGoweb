@@ -257,7 +257,7 @@
 			@else
 			<a href=" {{ route('login')}} "><button class="btn-outline"><span data-translate="ingre"></span></button></a>
 			<div class="navbar-icon">
-				<a href=" {{ route('login', ['mode' => 'register'])}}"><i class="fa-solid fa-user-plus icon-white"></i></a>
+				<a href=" {{ route('login', ['mode' => 'register'])}}" aria-label="Registrarse"><i class="fa-solid fa-user-plus icon-white"></i></a>
 			</div>
 			@endauth
 

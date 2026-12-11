@@ -34,7 +34,7 @@
     <!--TUTORES DESTACADOS-->
     <section class="tutors-container fade-up">
         
-        <h1 class="header-main__title fade-up" data-translate="selected_tutors"></h1>
+        <h2 class="header-main__title fade-up" data-translate="selected_tutors"></h2>
         <p class="header-main__subtitle fade-up" data-translate="academic_variety"></p>
         @include('vistas.view.pages.components.home.card-tutor-destacado')
 
@@ -46,7 +46,7 @@
     <!--FILTRO DE MATERIAS-->
     <section class="filtro_materias fade-up">
         
-        <h1 class="header-main__title "><span data-translate="filtro_materias_txt2"></span></h1>
+        <h2 class="header-main__title "><span data-translate="filtro_materias_txt2"></span></h2>
     
         <p class="header-main__subtitle" data-translate="filtro_materias_txt3"></p>
         @include('vistas.view.pages.components.home.filtro-materias')
@@ -59,7 +59,7 @@
             <span data-translate="guide"></span>
             <div class="linea"></div>
         </h3>
-        <h1 class="header-main__title_ligth fade-up" data-translate="unlock_potential"></h1>
+        <h2 class="header-main__title_ligth fade-up" data-translate="unlock_potential"></h2>
         <p class="header-main__subtitle_ligth fade-up" data-translate="improve_skills"></p>
         @include('vistas.view.pages.components.home.guia-pasos')
     </section>
@@ -78,7 +78,7 @@
         <!-- ALIANZAS-->
         <div class=" alianzas-container fade-up">
             
-            <h1 class="header-main__title"><span data-translate="alianzas_edu"></span></h1>
+            <h2 class="header-main__title"><span data-translate="alianzas_edu"></span></h2>
             <p class="header-main__subtitle" data-translate="alianzas_Classgo_1"></p>
             @include('components.alianzas', ['alianzas' => $alianzas])
         </div>

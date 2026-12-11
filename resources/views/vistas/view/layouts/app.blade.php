@@ -10,7 +10,8 @@
     @php
         $siteTitle = setting('_general.site_name');
     @endphp
-    <title>{{ $siteTitle }} {!! request()->is('messenger') ? ' | Messages' : (!empty($title) ? ' | ' . $title : '') !!}</title>
+    <title>@hasSection('title')@yield('title')@else{{ $siteTitle }} {!! request()->is('messenger') ? ' | Messages' : (!empty($title) ? ' | ' . $title : '') !!}@endif</title>
+    <meta name="description" content="@yield('meta_description', 'ClassGo conecta estudiantes con tutores verificados. Encuentra tu tutor ideal y aprende a tu ritmo.')">
     <x-favicon />
     <link rel="stylesheet" href="{{ asset('css/estilos/landing.css') }}">
     <link rel="stylesheet" href="{{ asset('css/estilos/home.css') }}">

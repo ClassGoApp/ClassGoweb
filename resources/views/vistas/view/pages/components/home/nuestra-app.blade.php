@@ -4,7 +4,7 @@
         <!-- Columna Izquierda: Contenido de texto -->
         <div class="fade-left">
             <div class="text-app">
-                <h1 class="header-main__title" data-translate="instala_app"></h1>
+                <h2 class="header-main__title" data-translate="instala_app"></h2>
                 <p data-translate="comienza_viaje_educativo"></p>
 
                 <!-- Lista de características -->

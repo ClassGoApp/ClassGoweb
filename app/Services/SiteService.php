@@ -355,9 +355,9 @@ public function getTutors($data = array()) {
             )
             // Priorizar por:
             // 1. Tutores con más materias
+            ->orderByDesc('avg_rating')
             ->orderByDesc('subjects_count')
             // 2. Mejor rating promedio
-            ->orderByDesc('avg_rating')
             // 3. Más cursos completados
             //->orderByDesc('completed_courses_count')
             // 4. Aleatoriedad para variar
