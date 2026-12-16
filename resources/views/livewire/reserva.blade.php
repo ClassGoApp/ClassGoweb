@@ -19,7 +19,9 @@
         @endif
 
         @if (session()->has('error'))
-            <div style="color:red">{{ session('error') }}</div>
+            <div role="alert" style="margin-bottom: 14px; padding: 12px 16px; border-radius: 10px; background: #fef3c7; border: 1px solid #f59e0b; color: #92400e; font-weight: 600; font-size: 0.92rem;">
+                {{ session('error') }}
+            </div>
         @endif
 
         <div class="tutor-availability-grid">
@@ -137,6 +139,8 @@
                                     {{-- Busca este bloque dentro de tu foreach de horas --}}
                                     @php
                                         $isOccupied = $slot['status'] === 'occupied';
+                                        $isStudentBusy = !empty($slot['student_busy']);
+                                        $busyUntil = $slot['student_busy_until'] ?? '';
 
                                         // CAMBIO: Ahora verificamos si la hora existe en el array selectedTimes
                                         $isTimeSelected = in_array($slot['time'], $selectedTimes);
@@ -145,13 +149,20 @@
                                         if ($isOccupied) {
                                             $slotClasses .= ' occupied';
                                         }
+                                        if ($isStudentBusy) {
+                                            $slotClasses .= ' student-busy';
+                                        }
                                         if ($isTimeSelected) {
                                             $slotClasses .= ' selected';
                                         }
                                     @endphp
                                     <button wire:click="selectTime('{{ $slot['time'] }}')" class="{{ $slotClasses }}"
+                                        @if ($isStudentBusy)
+                                            title="Ya tienes una tutoría ocupada hasta las {{ $busyUntil }}"
+                                            style="background: #fef3c7; border-color: #f59e0b; color: #92400e; opacity: 0.85;"
+                                        @endif
                                         @if ($isOccupied) disabled @endif>
-                                        {{ $slot['time'] }}
+                                        {{ $slot['time'] }}@if($isStudentBusy) · Ocupado @endif
                                     </button>
                                 @endforeach
                             </div>

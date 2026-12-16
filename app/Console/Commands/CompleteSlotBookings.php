@@ -2,62 +2,60 @@
 
 namespace App\Console\Commands;
 
+use App\Casts\BookingStatus;
+use App\Models\SlotBooking;
 use App\Models\User;
-use Illuminate\Support\Facades\Auth;
+use Carbon\Carbon;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
-use Carbon\Carbon;
-use App\Models\SlotBooking;
+use Illuminate\Support\Facades\Mail;
 
 class CompleteSlotBookings extends Command
 {
-    /**
-     * The name and signature of the console command cambio para subir.
-     *
-     * @var string
-     */
     protected $signature = 'app:complete-slot-bookings';
 
-    /**
-     * The console command description.
-     *
-     * @var string
-     */
-    protected $description = 'Completa las reservas que han terminado';
+    protected $description = 'Completa las reservas Aceptadas (1) o Cursando (6) cuyo horario ya terminó';
 
-    /**
-     * Execute the console command. cambios 
-     */
-    public function handle()
+    public function handle(): int
     {
-        //Log::info('Comando CompleteSlotBookings ejecutado');
-        $now = Carbon::now();
-        $bookings = SlotBooking::where('status', 1) // 1 = Active
+        $cutoff = Carbon::now()->subMinutes(3);
+
+        $bookings = SlotBooking::completable()
             ->whereNotNull('end_time')
-            ->where('end_time', '<', $now->subMinutes(3)) // end_time + 2 minutos
+            ->where('end_time', '<', $cutoff)
             ->get();
+
+        $completedCount = 0;
+        $adminEmail = config('mail.from.admin');
+
         foreach ($bookings as $booking) {
-            $booking->status = 5; // 5 = Completed
+            $booking->status = BookingStatus::COMPLETED;
             $booking->save();
+            $completedCount++;
 
-            $tutor_id = $booking->tutor_id;
-            $tutor = User::find($tutor_id);
+            if (empty($adminEmail)) {
+                continue;
+            }
 
-            $adminEmail = config('mail.from.admin');
-            $user = Auth::user();
-            $contenido = "tutoria completada para el tutor {$tutor->profile->first_name} - {$tutor->profile->last_name}  ({$tutor->email}) de fecha {$booking->end_time}";
+            $tutor = User::with('profile')->find($booking->tutor_id);
+            $firstName = $tutor?->profile?->first_name ?? 'Tutor';
+            $lastName = $tutor?->profile?->last_name ?? ('#' . $booking->tutor_id);
+            $tutorEmail = $tutor?->email ?? 'sin-correo';
+
+            $contenido = "Tutoría #{$booking->id} completada para el tutor {$firstName} {$lastName} ({$tutorEmail}) de fecha {$booking->end_time}";
 
             try {
-                \Mail::raw($contenido, function ($message) use ($adminEmail) {
+                Mail::raw($contenido, function ($message) use ($adminEmail) {
                     $message->to($adminEmail)
                         ->subject('Tutoria Completada, Pago Pendiente');
                 });
-               
-            } catch (\Exception $e) {
-                Log::error("Error al enviar correo para la reserva {$booking->id}: " . $e->getMessage());
+            } catch (\Throwable $e) {
+                Log::error("CompleteSlotBookings: error al enviar correo para reserva {$booking->id}: " . $e->getMessage());
             }
-            //Log::info("Reserva {$booking->id} completada");
         }
-        $this->info('Proceso de completar reservas finalizado');
+
+        $this->info("Proceso de completar reservas finalizado ({$completedCount} completadas)");
+
+        return self::SUCCESS;
     }
 }

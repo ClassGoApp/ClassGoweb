@@ -3,12 +3,15 @@
 
 namespace App\Services;
 
+use App\Casts\BookingStatus;
+use App\Models\AccountSetting;
 use App\Services\interfaces;
 use Carbon\Carbon;
 use App\Models\User;
 use App\Models\SlotBooking;
 use App\Models\UserSubjectSlot;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use App\Services\GoogleMeetService;
 use App\Services\BookingNotificationService;
 use Illuminate\Support\Facades\Log;
@@ -41,11 +44,7 @@ public function getSlotBookingsTutor(): Collection
 
     return SlotBooking::query()
         ->where('tutor_id', $user->id)
-        ->whereIn('status', [
-            1, // Aceptado
-            2, // Pendiente
-            4, // Observado
-        ])
+        ->whereIn('status', BookingStatus::BUSY_STATUSES)
         ->where('end_time', '>=', now())
         ->with([
             'subject',
@@ -254,31 +253,198 @@ public function getSlotBookingsTutor(): Collection
 
     public function generarlink($tutoria)
     {
-        $googlemeetservice = new GoogleMeetService;
-        // Formatear la fecha correctamente para Zoom (ISO 8601)
-        $startTimeCarbon = \Carbon\Carbon::parse($tutoria->start_time, 'America/La_Paz');
+        $googlemeetservice = app(GoogleMeetService::class);
+        $startTimeCarbon = Carbon::parse($tutoria->start_time, 'America/La_Paz');
+
         $durationInMinutes = 20;
+        if (!empty($tutoria->end_time)) {
+            $endTimeCarbon = Carbon::parse($tutoria->end_time, 'America/La_Paz');
+            $diffMinutes = (int) $startTimeCarbon->diffInMinutes($endTimeCarbon, false);
+            if ($diffMinutes >= 20) {
+                $durationInMinutes = $diffMinutes;
+            }
+        }
+
         $meetingData = [
+            'title' => 'Tutoría ClassGo',
             'topic' => 'Tutoría',
             'agenda' => 'Sesión de tutoría',
+            'description' => 'Sesión de tutoría programada a través de ClassGo.',
             'start_time' => $startTimeCarbon->toIso8601String(),
             'end_time' => $startTimeCarbon->copy()->addMinutes($durationInMinutes)->toIso8601String(),
             'timezone' => 'America/La_Paz',
-            'duration' => 20, // Duración en minutos
+            'duration' => $durationInMinutes,
         ];
+
         $user = User::find($tutoria->tutor_id);
-        //$link = $googlemeetservice->createMeetingPorTutord($meetingData, $user);
-        try {
-            // $link= $googlemeetservice->createMeetingConCredencialesApi($meetingData);
-            $link = $googlemeetservice->createMeetingPorTutord($meetingData, $user);
-        } catch (\Exception $e) {
-            \Log::error('Error al crear la reunión de Google Meet: ' . $e->getMessage());
-            $link = null; // O manejar el error según sea necesario
+
+        if ($user) {
+            try {
+                $link = $googlemeetservice->createMeetingPorTutord($meetingData, $user);
+                if (!empty($link)) {
+                    return $link;
+                }
+            } catch (\Throwable $e) {
+                Log::warning('SlotBookingService::generarlink fallo con calendario del tutor, intentando fallback corporativo único', [
+                    'tutor_id' => $tutoria->tutor_id,
+                    'duration_minutes' => $durationInMinutes,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
-        // COMENTADO: Se envían correos desde BookingNotificationService para evitar duplicados
-        // $mailService = new MailService();
-        // $mailService->sendTutoriaNotification($tutoria, $link);
-        return $link;
+
+        // Regla D3: Fallback con enlace Meet único por evento (NUNCA una sala fija compartida)
+        try {
+            $fallbackLink = $googlemeetservice->createMeetingConCredencialesApi($meetingData);
+            if (!empty($fallbackLink)) {
+                Log::info('SlotBookingService::generarlink creado con cuenta corporativa de respaldo', [
+                    'tutor_id' => $tutoria->tutor_id,
+                    'duration_minutes' => $durationInMinutes,
+                ]);
+                return $fallbackLink;
+            }
+        } catch (\Throwable $e) {
+            Log::error('SlotBookingService::generarlink fallo también en fallback corporativo', [
+                'tutor_id' => $tutoria->tutor_id,
+                'duration_minutes' => $durationInMinutes,
+                'error' => $e->getMessage(),
+            ]);
+        }
+
+        return null;
+    }
+
+    /**
+     * Regla financiera única del Core: calcula bloques de 20 min, precio base y precio final con descuento.
+     *
+     * @return array{duration_minutes: int, blocks: int, base_price: float, final_price: float, is_free: bool}
+     */
+    public static function calculatePriceForRange(
+        float $unitPrice20Min,
+        Carbon $startAt,
+        Carbon $endAt,
+        float $discountPct = 0.0
+    ): array {
+        $durationMinutes = max(20, (int) $startAt->diffInMinutes($endAt, false));
+        $blocks = max(1, (int) ceil($durationMinutes / 20));
+        $discountPct = max(0.0, min(100.0, $discountPct));
+
+        $basePrice = round(max(0.0, $unitPrice20Min) * $blocks, 2);
+        $finalPrice = round(max(0.0, $basePrice * (1 - ($discountPct / 100))), 2);
+
+        return [
+            'duration_minutes' => $durationMinutes,
+            'blocks' => $blocks,
+            'base_price' => $basePrice,
+            'final_price' => $finalPrice,
+            'is_free' => $finalPrice <= 0.0001,
+        ];
+    }
+
+    /**
+     * Regla D1 centralizada: detecta solapamientos en BUSY_STATUSES ([1, 2, 6]) para estudiante y tutor.
+     * Los estados 3 (No completado), 4 (Rechazado) y 5 (Completado) nunca bloquean.
+     *
+     * @return array{party: string, booking_id: int, start_time: string, end_time: string, busy_until: string, message: string}|null
+     */
+    public static function findScheduleConflict(
+        int $tutorId,
+        int $studentId,
+        Carbon $startAt,
+        Carbon $endAt,
+        ?int $excludeBookingId = null,
+        bool $lockForUpdate = false
+    ): ?array {
+        $startStr = $startAt->toDateTimeString();
+        $endStr = $endAt->toDateTimeString();
+
+        // 1) Conflicto del estudiante (prioritario para mostrar mensaje claro "Ya tienes clase hasta HH:MM")
+        $studentQuery = DB::table('slot_bookings')
+            ->where('student_id', $studentId)
+            ->whereIn('status', BookingStatus::BUSY_STATUSES)
+            ->where('start_time', '<', $endStr)
+            ->where('end_time', '>', $startStr);
+
+        if ($excludeBookingId !== null) {
+            $studentQuery->where('id', '!=', $excludeBookingId);
+        }
+        if ($lockForUpdate) {
+            $studentQuery->lockForUpdate();
+        }
+
+        $studentConflict = $studentQuery->orderByDesc('end_time')->first(['id', 'start_time', 'end_time']);
+        if ($studentConflict) {
+            $busyUntil = Carbon::parse($studentConflict->end_time)->format('H:i');
+
+            return [
+                'party' => 'student',
+                'booking_id' => (int) $studentConflict->id,
+                'start_time' => (string) $studentConflict->start_time,
+                'end_time' => (string) $studentConflict->end_time,
+                'busy_until' => $busyUntil,
+                'message' => "Ya tienes una tutoría reservada en ese horario (ocupado hasta las {$busyUntil}).",
+            ];
+        }
+
+        // 2) Conflicto del tutor
+        $tutorQuery = DB::table('slot_bookings')
+            ->where('tutor_id', $tutorId)
+            ->whereIn('status', BookingStatus::BUSY_STATUSES)
+            ->where('start_time', '<', $endStr)
+            ->where('end_time', '>', $startStr);
+
+        if ($excludeBookingId !== null) {
+            $tutorQuery->where('id', '!=', $excludeBookingId);
+        }
+        if ($lockForUpdate) {
+            $tutorQuery->lockForUpdate();
+        }
+
+        $tutorConflict = $tutorQuery->orderByDesc('end_time')->first(['id', 'start_time', 'end_time']);
+        if ($tutorConflict) {
+            $busyUntil = Carbon::parse($tutorConflict->end_time)->format('H:i');
+
+            return [
+                'party' => 'tutor',
+                'booking_id' => (int) $tutorConflict->id,
+                'start_time' => (string) $tutorConflict->start_time,
+                'end_time' => (string) $tutorConflict->end_time,
+                'busy_until' => $busyUntil,
+                'message' => 'Este horario ya ha sido reservado por otro estudiante.',
+            ];
+        }
+
+        return null;
+    }
+
+    /**
+     * Regla D3 centralizada: estado de conexión de Google Calendar del tutor ('ok' | 'missing' | 'needs_reconnect').
+     */
+    public static function getTutorGoogleCalendarStatus(int $tutorId): string
+    {
+        $settings = AccountSetting::where('user_id', $tutorId)
+            ->whereIn('meta_key', ['google_access_token', 'google_calendar_needs_reconnect'])
+            ->pluck('meta_value', 'meta_key');
+
+        $needsReconnectRaw = $settings['google_calendar_needs_reconnect'] ?? null;
+        if (is_string($needsReconnectRaw)) {
+            $needsReconnectRaw = json_decode($needsReconnectRaw, true);
+        }
+        if (is_array($needsReconnectRaw) && !empty($needsReconnectRaw['needs_reconnect'])) {
+            return 'needs_reconnect';
+        }
+
+        $tokenRaw = $settings['google_access_token'] ?? null;
+        if (is_string($tokenRaw)) {
+            $tokenRaw = json_decode($tokenRaw, true);
+        }
+        $tokenData = (is_array($tokenRaw) && isset($tokenRaw['data'])) ? $tokenRaw['data'] : $tokenRaw;
+
+        if (!is_array($tokenData) || empty($tokenData['refresh_token'])) {
+            return 'missing';
+        }
+
+        return 'ok';
     }
 
     /**
@@ -295,11 +461,7 @@ public function getSlotBookingsTutor(): Collection
 
     return SlotBooking::query()
         ->where('student_id', $user->id)
-        ->whereIn('status', [
-            1, // Aceptado
-            2, // Pendiente
-            4, // Observado
-        ])
+        ->whereIn('status', BookingStatus::BUSY_STATUSES)
         ->where('end_time', '>=', now())
         ->with([
             'subject',

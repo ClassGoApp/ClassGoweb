@@ -153,7 +153,35 @@ class DirectTutorRequestsTest extends TestCase
 
         $this->actingAs($student);
         Livewire::test(TutoriasDetalles::class)
-            ->assertDontSee('Solicitudes de tutoría directa');
+            ->assertDontSee('Solicitudes de tutoría directa')
+            ->assertSee('Mis solicitudes enviadas')
+            ->assertSee('Ana Tutor')
+            ->assertSee('Computación')
+            ->assertDontSee('tut_vis_1');
+    }
+
+    public function test_student_tray_shows_pay_now_action_when_request_is_accepted(): void
+    {
+        [$tutor, $student] = $this->seedTutorStudentAndRequest('tut_pay_1', 'stu_pay_1');
+        DB::table('tutor_requests')
+            ->where('student_token', 'stu_pay_1')
+            ->update(['status' => 'accepted']);
+
+        $this->actingAs($student);
+        Livewire::test(TutoriasDetalles::class)
+            ->assertSee('Mis solicitudes enviadas')
+            ->assertSee('Aceptada')
+            ->assertSee('Pagar ahora')
+            ->assertSee('stu_pay_1?open_payment=1')
+            ->assertDontSee('tut_pay_1');
+    }
+
+    public function test_solicitud_tutor_blade_uses_valid_csrf_header_without_typo(): void
+    {
+        $blade = file_get_contents(resource_path('views/vistas/view/pages/solicitud-tutor.blade.php'));
+        $this->assertNotFalse($blade);
+        $this->assertStringNotContainsString('X-CSR-TOKEN', $blade);
+        $this->assertGreaterThanOrEqual(4, substr_count($blade, 'X-CSRF-TOKEN'));
     }
 
     public function test_tutor_can_accept_direct_request(): void

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Casts\BookingStatus;
 use App\Http\Controllers\Controller;
 use App\Models\SlotBooking;
 use App\Services\BookingNotificationService;
@@ -18,7 +19,8 @@ class SlotBookingAdminController extends Controller
 
         // Filtros básicos (por estado, por tutor, por estudiante)
         if ($request->filled('status')) {
-            $query->where('status', $request->status);
+            $normalizedFilter = BookingStatus::normalize($request->status);
+            $query->where('status', $normalizedFilter ?? $request->status);
         }
         if ($request->filled('tutor')) {
             $query->whereHas('tutor', function($q) use ($request) {
@@ -37,19 +39,25 @@ class SlotBookingAdminController extends Controller
 
     public function updateStatus(Request $request, $id)
     {
-        $request->validate(['status' => 'required|string']);
+        $request->validate(['status' => 'required']);
+        $normalizedStatus = BookingStatus::normalize($request->status);
+
+        if ($normalizedStatus === null) {
+            return redirect()->route('admin.tutorias.index')->with('error', 'Estado inválido');
+        }
+
         $tutoria = SlotBooking::findOrFail($id);
         
         // Guardar el estado anterior para comparar
         $oldStatus = $tutoria->status;
         
-        // Actualizar el estado
-        $tutoria->status = $request->status;
+        // Actualizar con el entero canónico
+        $tutoria->status = $normalizedStatus;
         $tutoria->save();
 
         // Usar el servicio centralizado para manejar notificaciones
-        $notificationService = new BookingNotificationService();
-        $notificationService->handleStatusChangeNotification($tutoria, $oldStatus, $request->status);
+        $notificationService = app(BookingNotificationService::class);
+        $notificationService->handleStatusChangeNotification($tutoria, (string) $oldStatus, $normalizedStatus);
 
         return redirect()->route('admin.tutorias.index')->with('success', 'Estado actualizado');
     }

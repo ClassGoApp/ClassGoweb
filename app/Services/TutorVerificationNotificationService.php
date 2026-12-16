@@ -419,7 +419,7 @@ class TutorVerificationNotificationService
             $body = $this->generateNotificationBody($tutorInfo);
             
             // Usar el servicio de Firebase para enviar la notificación a todos los tokens activos
-            $fcmService = new \App\Services\FcmService();
+            $fcmService = app(\App\Services\FcmService::class);
             $tokens = $student->activeFcmTokens()->pluck('token')->toArray();
 
             if (empty($tokens)) {
@@ -435,6 +435,7 @@ class TutorVerificationNotificationService
                 $body,
                 [
                     'type' => 'tutor_verified',
+                    'screen' => 'tutor_detail',
                     'tutor_id' => $tutorInfo['id'],
                     'tutor_name' => $tutorInfo['name']
                 ]
@@ -484,7 +485,7 @@ class TutorVerificationNotificationService
             $body = $this->generateNotificationBody($tutorInfo);
             
             // Usar el servicio de Firebase para enviar la notificación a todos los tokens activos
-            $fcmService = new \App\Services\FcmService();
+            $fcmService = app(\App\Services\FcmService::class);
             $tokens = $student->activeFcmTokens()->pluck('token')->toArray();
 
             if (empty($tokens)) {
@@ -497,6 +498,7 @@ class TutorVerificationNotificationService
                 $body,
                 [
                     'type' => 'tutor_verified',
+                    'screen' => 'tutor_detail',
                     'tutor_id' => $tutorInfo['id'],
                     'tutor_name' => $tutorInfo['name']
                 ]

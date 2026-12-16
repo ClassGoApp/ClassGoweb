@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Casts\BookingStatus;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -10,6 +11,8 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Cache;
 use App\Models\Coupon;
 use App\Services\CuponesService;
+use App\Services\DirectScheduleRequestService;
+use App\Services\FcmService;
 use Illuminate\Database\QueryException;
 use App\Models\UserCoupon;
 use Illuminate\Support\Facades\Storage;
@@ -231,18 +234,17 @@ class BookingController extends Controller
 
             $busyBookings = DB::table('slot_bookings')
                 ->where('tutor_id', (int)$tutorId)
-                ->whereIn('status', [0, 1])
-                ->where('start_time', '>=', $today)
+                ->whereIn('status', BookingStatus::BUSY_STATUSES)
+                ->where('end_time', '>=', $today)
                 ->get(['user_subject_slot_id', 'start_time', 'end_time']);
 
-
-            $busySet = [];
-            foreach ($busyBookings as $b) {
-                $st = Carbon::parse($b->start_time);
-                $en = Carbon::parse($b->end_time);
-                $key = $b->user_subject_slot_id . '|' . $st->format('H:i') . '|' . $en->format('H:i') . '|' . $st->format('Y-m-d');
-                $busySet[$key] = true;
-            }
+            $studentBusyBookings = Auth::check()
+                ? DB::table('slot_bookings')
+                    ->where('student_id', (int) Auth::id())
+                    ->whereIn('status', BookingStatus::BUSY_STATUSES)
+                    ->where('end_time', '>=', $today)
+                    ->get(['start_time', 'end_time'])
+                : collect();
 
 
             $now = now();
@@ -275,10 +277,29 @@ class BookingController extends Controller
                     }
 
 
-                    $busyKey = $slot->id . '|' . $segStart->format('H:i') . '|' . $segEnd->format('H:i') . '|' . $dateStr;
-                    if (isset($busySet[$busyKey])) {
+                    $isTutorBusy = false;
+                    foreach ($busyBookings as $b) {
+                        $bStart = Carbon::parse($b->start_time);
+                        $bEnd = Carbon::parse($b->end_time);
+                        if ($segStart->lt($bEnd) && $segEnd->gt($bStart)) {
+                            $isTutorBusy = true;
+                            break;
+                        }
+                    }
+
+                    if ($isTutorBusy) {
                         $cursor->addMinutes($stepMinutes);
                         continue;
+                    }
+
+                    $studentBusyUntil = null;
+                    foreach ($studentBusyBookings as $sb) {
+                        $sbStart = Carbon::parse($sb->start_time);
+                        $sbEnd = Carbon::parse($sb->end_time);
+                        if ($segStart->lt($sbEnd) && $segEnd->gt($sbStart)) {
+                            $studentBusyUntil = $sbEnd->format('H:i');
+                            break;
+                        }
                     }
 
                     $id = $slot->id . '|' . $segStart->format('H:i') . '|' . $segEnd->format('H:i');
@@ -288,7 +309,9 @@ class BookingController extends Controller
                         'id' => $id,
                         'date' => $dateStr,
                         'duracion' => $stepMinutes,
-                        'available' => true,
+                        'available' => $studentBusyUntil === null,
+                        'student_busy' => $studentBusyUntil !== null,
+                        'student_busy_until' => $studentBusyUntil,
                     ];
 
                     $cursor->addMinutes($stepMinutes);
@@ -520,23 +543,28 @@ class BookingController extends Controller
                 return response()->json(['success' => false, 'message' => __('booking.time_already_passed')], 400);
             }
 
-            // Evitar doble reserva o solapamiento (Aceptado=1, Pendiente=2, Cursando=6) con bloqueo pesimista
-            $exists = DB::table('slot_bookings')
-                ->where('tutor_id', (int) $request->tutor_id)
-                ->whereIn('status', [1, 2, 6])
-                ->where(function ($query) use ($startAt, $endAt) {
-                    $query->where('start_time', '<', $endAt->toDateTimeString())
-                          ->where('end_time', '>', $startAt->toDateTimeString());
-                })
-                ->lockForUpdate()
-                ->exists();
+            // Regla D1: Evitar doble reserva o solapamiento de ESTUDIANTE y TUTOR (Aceptado=1, Pendiente=2, Cursando=6)
+            $conflict = SlotBookingService::findScheduleConflict(
+                (int) $request->tutor_id,
+                (int) $studentId,
+                $startAt,
+                $endAt,
+                null,
+                true
+            );
 
-            if ($exists) {
+            if ($conflict !== null) {
                 DB::rollBack();
                 return response()->json([
                     'success' => false,
-                    'message' => __('booking.schedule_already_booked')
-                ], 400);
+                    'code' => $conflict['party'] === 'student' ? 'student_schedule_conflict' : 'tutor_schedule_conflict',
+                    'party' => $conflict['party'],
+                    'busy_until' => $conflict['busy_until'],
+                    'booking_id' => $conflict['booking_id'],
+                    'message' => $conflict['party'] === 'student'
+                        ? $conflict['message']
+                        : __('booking.schedule_already_booked'),
+                ], 409);
             }
 
             // 1) Validar que tutor tiene esa materia activa
@@ -782,12 +810,21 @@ class BookingController extends Controller
                 ]);
             }
 
-            // Bookings ya realizados (status 0, 1)
+            // Bookings activos del tutor (Aceptado=1, Pendiente=2, Cursando=6)
             $busyBookings = DB::table('slot_bookings')
                 ->where('tutor_id', (int)$tutorId)
-                ->whereIn('status', [0, 1])
-                ->where('start_time', '>=', $today)
+                ->whereIn('status', BookingStatus::BUSY_STATUSES)
+                ->where('end_time', '>=', $today)
                 ->get(['user_subject_slot_id', 'start_time', 'end_time']);
+
+            // Bookings activos del estudiante autenticado para bloqueo preventivo (Regla D1)
+            $studentBusyBookings = Auth::check()
+                ? DB::table('slot_bookings')
+                    ->where('student_id', (int) Auth::id())
+                    ->whereIn('status', BookingStatus::BUSY_STATUSES)
+                    ->where('end_time', '>=', $today)
+                    ->get(['start_time', 'end_time'])
+                : collect();
 
             $now = now();
             $stepMinutes = 20;
@@ -832,19 +869,31 @@ class BookingController extends Controller
                         continue;
                     }
 
-                    // 2. Verificamos Caché (Hold status)
+                    // 2. Verificamos si el propio estudiante ya está ocupado en ese bloque (Regla D1)
+                    $studentBusyUntil = null;
+                    foreach ($studentBusyBookings as $sb) {
+                        $sbStart = Carbon::parse($sb->start_time);
+                        $sbEnd = Carbon::parse($sb->end_time);
+                        if ($segStart->lt($sbEnd) && $segEnd->gt($sbStart)) {
+                            $studentBusyUntil = $sbEnd->format('H:i');
+                            break;
+                        }
+                    }
+
+                    // 3. Verificamos Caché (Hold status)
                     $cacheKey = "booking_lock:{$tutorId}:{$dateStr}:{$startFormatted}:{$endFormatted}";
                     $isLocked = Cache::has($cacheKey);
 
-                    // Sólo mandamos los que NO están ocupados (o los mandamos con un flag si quisiéramos)
-                    // Como el requerimiento dice: "La vista del paso 2 debe mostrar únicamente los bloques realmente disponibles"
+                    // Sólo mandamos los que NO están ocupados por otro estudiante
                     if (!$isLocked) {
                         $out[] = [
                             'id' => $id,
                             'date' => $dateStr,
                             'duracion' => $stepMinutes,
-                            'available' => true,
-                            'status' => 'disponible' // 'disponible'
+                            'available' => $studentBusyUntil === null,
+                            'status' => $studentBusyUntil === null ? 'disponible' : 'student_busy',
+                            'student_busy' => $studentBusyUntil !== null,
+                            'student_busy_until' => $studentBusyUntil,
                         ];
                     }
 
@@ -1020,24 +1069,34 @@ class BookingController extends Controller
                 return response()->json(['success' => false, 'message' => __('booking.invalid_or_past_schedule')], 400);
             }
 
-            // Evitar doble reserva o solapamiento (Aceptado=1, Pendiente=2, Cursando=6) con bloqueo pesimista
-            $exists = DB::table('slot_bookings')
-                ->where('tutor_id', $tutorId)
-                ->whereIn('status', [1, 2, 6])
-                ->where(function($query) use ($startAt, $endAt) {
-                    $query->where('start_time', '<', $endAt->toDateTimeString())
-                          ->where('end_time', '>', $startAt->toDateTimeString());
-                })
-                ->lockForUpdate()
-                ->exists();
+            // Regla D1: Evitar doble reserva o solapamiento de ESTUDIANTE y TUTOR (Aceptado=1, Pendiente=2, Cursando=6)
+            $conflict = SlotBookingService::findScheduleConflict(
+                $tutorId,
+                (int) $studentId,
+                $startAt,
+                $endAt,
+                null,
+                true
+            );
 
-            if ($exists) {
+            if ($conflict !== null) {
                 DB::rollBack();
-                Log::warning('reservar-multi check: Horario ya reservado para tutor: ' . $tutorId);
+                Log::warning('reservar-multi check: Conflicto horario detectado', [
+                    'tutor_id' => $tutorId,
+                    'student_id' => $studentId,
+                    'party' => $conflict['party'],
+                    'busy_until' => $conflict['busy_until'],
+                ]);
                 return response()->json([
                     'success' => false,
-                    'message' => __('booking.schedule_part_already_booked')
-                ], 400);
+                    'code' => $conflict['party'] === 'student' ? 'student_schedule_conflict' : 'tutor_schedule_conflict',
+                    'party' => $conflict['party'],
+                    'busy_until' => $conflict['busy_until'],
+                    'booking_id' => $conflict['booking_id'],
+                    'message' => $conflict['party'] === 'student'
+                        ? $conflict['message']
+                        : __('booking.schedule_part_already_booked'),
+                ], 409);
             }
 
             $userSubject = DB::table('user_subject')
@@ -1394,40 +1453,28 @@ class BookingController extends Controller
                     }
                 );
 
-                // Obtener TODOS los tokens FCM activos del tutor
-                $tutorTokens = DB::table('fcm_tokens')
-                    ->where('user_id', $tutor->id)
-                    ->whereNotNull('token')
-                    ->where('token', '!=', '')
-                    ->pluck('token')
-                    ->unique()
-                    ->toArray();
-
-                if (!empty($tutorTokens)) {
-                    $fcmService = new \App\Services\FcmService();
-                    $fcmService->sendNotificationToTokens(
-                        $tutorTokens,
-                        __('booking.tutor_request_push_title'),
-                        __('booking.tutor_request_push_body', [
-                            'student' => $studentName,
-                            'subject' => $subjectName,
+                app(FcmService::class)->sendToUser(
+                    (int) $tutor->id,
+                    __('booking.tutor_request_push_title'),
+                    __('booking.tutor_request_push_body', [
+                        'student' => $studentName,
+                        'subject' => $subjectName,
+                    ]),
+                    [
+                        'type' => 'solicitud_tutor_personalizada',
+                        'screen' => 'solicitud_detalle',
+                        'data_tutor' => json_encode([
+                            'id' => $tutor->id,
+                            'nombre' => $studentName,
+                            'materia' => $subjectName,
+                            'date' => $preferredDate,
+                            'time' => $preferredTime,
+                            'duration' => $durationStr,
+                            'note' => $note,
+                            'token' => $tutorToken,
                         ]),
-                        [
-                            'type' => 'solicitud_tutor_personalizada',
-                            'screen' => 'solicitud_detalle',
-                            'data_tutor' => json_encode([
-                                'id' => $tutor->id,
-                                'nombre' => $studentName,
-                                'materia' => $subjectName,
-                                'date' => $preferredDate,
-                                'time' => $preferredTime,
-                                'duration' => $durationStr,
-                                'note' => $note,
-                                'token' => $tutorToken,
-                            ]),
-                        ]
-                    );
-                }
+                    ]
+                );
                 $sent++;
             } catch (\Throwable $e) {
                 Log::error("solicitarTutor: error al enviar correo a {$tutor->email}: " . $e->getMessage());
@@ -1530,7 +1577,7 @@ class BookingController extends Controller
                     } else {
                         $isSlotBooked = DB::table('slot_bookings')
                             ->where('tutor_id', $request->tutor_id)
-                            ->whereIn('status', [1, 2, 6])
+                            ->whereIn('status', BookingStatus::BUSY_STATUSES)
                             ->where(function ($query) use ($startAt, $endAt) {
                                 $query->where('start_time', '<', $endAt->toDateTimeString())
                                       ->where('end_time', '>', $startAt->toDateTimeString());
@@ -1552,7 +1599,7 @@ class BookingController extends Controller
             ->orWhere('student_token', $token)
             ->first();
 
-        if (!$tRequest || in_array($tRequest->status, ['rejected', 'accepted'])) {
+        if (!$tRequest || !DirectScheduleRequestService::canMutateStatus($tRequest->status)) {
             return response()->json(['success' => false, 'message' => __('booking.invalid_or_finished_request')], 422);
         }
 
@@ -1602,35 +1649,24 @@ class BookingController extends Controller
 
         // Enviar notificación push (FCM)
         try {
-            $recipientTokens = DB::table('fcm_tokens')
-                ->where('user_id', $recipient->id)
-                ->whereNotNull('token')
-                ->where('token', '!=', '')
-                ->pluck('token')
-                ->unique()
-                ->toArray();
-
-            if (!empty($recipientTokens)) {
-                $recipientToken = ($role === 'tutor') ? $tRequest->student_token : $tRequest->tutor_token;
-                $fcmService = new \App\Services\FcmService();
-                $fcmService->sendNotificationToTokens(
-                    $recipientTokens,
-                    __('booking.rejected_request_push_title'),
-                    __('booking.rejected_request_push_body', [
-                        'subject' => $subjectName,
-                        'sender' => $senderName,
+            $recipientToken = ($role === 'tutor') ? $tRequest->student_token : $tRequest->tutor_token;
+            app(FcmService::class)->sendToUser(
+                (int) $recipient->id,
+                __('booking.rejected_request_push_title'),
+                __('booking.rejected_request_push_body', [
+                    'subject' => $subjectName,
+                    'sender' => $senderName,
+                ]),
+                [
+                    'type' => 'solicitud_tutor_personalizada',
+                    'screen' => 'solicitud_detalle',
+                    'data_tutor' => json_encode([
+                        'id' => $tRequest->id,
+                        'token' => $recipientToken,
+                        'status' => 'rejected',
                     ]),
-                    [
-                        'type' => 'solicitud_tutor_personalizada',
-                        'screen' => 'solicitud_detalle',
-                        'data_tutor' => json_encode([
-                            'id' => $tRequest->id,
-                            'token' => $recipientToken,
-                            'status' => 'rejected',
-                        ]),
-                    ]
-                );
-            }
+                ]
+            );
         } catch (\Throwable $e) {
             Log::error("rejectNegotiation FCM error: " . $e->getMessage());
         }
@@ -1645,7 +1681,7 @@ class BookingController extends Controller
             ->orWhere('student_token', $token)
             ->first();
 
-        if (!$tRequest || in_array($tRequest->status, ['rejected', 'accepted'])) {
+        if (!$tRequest || !DirectScheduleRequestService::canMutateStatus($tRequest->status)) {
             return response()->json(['success' => false, 'message' => __('booking.invalid_or_finished_request')], 422);
         }
 
@@ -1712,31 +1748,20 @@ class BookingController extends Controller
                     'subject' => $subjectName,
                 ]);
 
-            $recipientTokens = DB::table('fcm_tokens')
-                ->where('user_id', $recipient->id)
-                ->whereNotNull('token')
-                ->where('token', '!=', '')
-                ->pluck('token')
-                ->unique()
-                ->toArray();
-
-            if (!empty($recipientTokens)) {
-                $fcmService = new \App\Services\FcmService();
-                $fcmService->sendNotificationToTokens(
-                    $recipientTokens,
-                    __('booking.accepted_request_push_title'),
-                    $body,
-                    [
-                        'type' => 'solicitud_tutor_personalizada',
-                        'screen' => 'solicitud_detalle',
-                        'data_tutor' => json_encode([
-                            'id' => $tRequest->id,
-                            'token' => $recipientToken,
-                            'status' => 'accepted',
-                        ]),
-                    ]
-                );
-            }
+            app(FcmService::class)->sendToUser(
+                (int) $recipient->id,
+                __('booking.accepted_request_push_title'),
+                $body,
+                [
+                    'type' => 'solicitud_tutor_personalizada',
+                    'screen' => 'solicitud_detalle',
+                    'data_tutor' => json_encode([
+                        'id' => $tRequest->id,
+                        'token' => $recipientToken,
+                        'status' => 'accepted',
+                    ]),
+                ]
+            );
         } catch (\Throwable $e) {
             Log::error("acceptNegotiation FCM error: " . $e->getMessage());
         }
@@ -1758,7 +1783,7 @@ class BookingController extends Controller
             ->orWhere('student_token', $token)
             ->first();
 
-        if (!$tRequest || in_array($tRequest->status, ['rejected', 'accepted'])) {
+        if (!$tRequest || !DirectScheduleRequestService::canMutateStatus($tRequest->status)) {
             return response()->json(['success' => false, 'message' => __('booking.invalid_or_finished_request')], 422);
         }
 
@@ -1829,38 +1854,27 @@ class BookingController extends Controller
 
         // Enviar notificación push (FCM)
         try {
-            $recipientTokens = DB::table('fcm_tokens')
-                ->where('user_id', $recipient->id)
-                ->whereNotNull('token')
-                ->where('token', '!=', '')
-                ->pluck('token')
-                ->unique()
-                ->toArray();
-
-            if (!empty($recipientTokens)) {
-                $fcmService = new \App\Services\FcmService();
-                $fcmService->sendNotificationToTokens(
-                    $recipientTokens,
-                    __('booking.counter_request_push_title'),
-                    __('booking.counter_request_push_body', [
-                        'sender' => $senderName,
-                        'subject' => $subjectName,
+            app(FcmService::class)->sendToUser(
+                (int) $recipient->id,
+                __('booking.counter_request_push_title'),
+                __('booking.counter_request_push_body', [
+                    'sender' => $senderName,
+                    'subject' => $subjectName,
+                ]),
+                [
+                    'type' => 'solicitud_tutor_personalizada',
+                    'screen' => 'solicitud_detalle',
+                    'data_tutor' => json_encode([
+                        'id' => $tRequest->id,
+                        'token' => $recipientToken,
+                        'status' => $newStatus,
+                        'date' => $request->counter_date,
+                        'time' => $normalizedTime,
+                        'duration' => $normalizedDuration,
+                        'note' => $request->note ?? '',
                     ]),
-                    [
-                        'type' => 'solicitud_tutor_personalizada',
-                        'screen' => 'solicitud_detalle',
-                        'data_tutor' => json_encode([
-                            'id' => $tRequest->id,
-                            'token' => $recipientToken,
-                            'status' => $newStatus,
-                            'date' => $request->counter_date,
-                            'time' => $normalizedTime,
-                            'duration' => $normalizedDuration,
-                            'note' => $request->note ?? '',
-                        ]),
-                    ]
-                );
-            }
+                ]
+            );
         } catch (\Throwable $e) {
             Log::error("counterNegotiation FCM error: " . $e->getMessage());
         }

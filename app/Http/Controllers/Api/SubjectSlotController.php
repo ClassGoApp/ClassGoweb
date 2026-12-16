@@ -1,6 +1,7 @@
 <?php
 namespace App\Http\Controllers\Api;
 
+use App\Casts\BookingStatus;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use App\Models\UserSubjectSlot;
@@ -61,6 +62,22 @@ class SubjectSlotController extends Controller
             ], 422);
         }
 
+
+        $authUser = $request->user();
+        if ($authUser) {
+            if (!$authUser->hasRole('tutor') && !$authUser->hasRole('admin')) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Solo los tutores pueden crear horarios de disponibilidad',
+                ], 403);
+            }
+            if ((int) $authUser->id !== (int) $request->user_id && !$authUser->hasRole('admin')) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'No tienes permiso para crear horarios de otro tutor',
+                ], 403);
+            }
+        }
 
         try {
             // Calcular duración automáticamente si no se proporciona
@@ -125,6 +142,22 @@ class SubjectSlotController extends Controller
             ], 422);
         }
 
+        $authUser = $request->user();
+        if ($authUser) {
+            if (!$authUser->hasRole('tutor') && !$authUser->hasRole('admin')) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Solo los tutores pueden eliminar horarios de disponibilidad',
+                ], 403);
+            }
+            if ((int) $authUser->id !== (int) $request->user_id && !$authUser->hasRole('admin')) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'No tienes permiso para eliminar horarios de otro tutor',
+                ], 403);
+            }
+        }
+
         try {
             // Buscar el slot y verificar que pertenece al usuario
             $slot = UserSubjectSlot::where('id', $request->slot_id)
@@ -185,8 +218,10 @@ class SubjectSlotController extends Controller
         $currentYear = $request->year ?? Carbon::now()->year;
         $currentMonth = $request->month ?? Carbon::now()->month;
 
-        // Procesar los datos reales de la BBDD
-        $this->timeSlotsByDay = $this->processRealSlotData($hoarioslibres, $currentYear, $currentMonth, $tutorId);
+        // Procesar los datos reales de la BBDD (incluye conflictos del estudiante si envía Bearer token)
+        $authUser = $request->user('sanctum') ?? $request->user();
+        $studentId = $authUser ? (int) $authUser->id : null;
+        $this->timeSlotsByDay = $this->processRealSlotData($hoarioslibres, $currentYear, $currentMonth, $tutorId, $studentId);
         // Determina qué días tienen al menos una hora libre para marcarlos en naranja
         $this->daysWithAvailability = collect($this->timeSlotsByDay)
             ->filter(fn($slots) => collect($slots)->where('status', 'free')->isNotEmpty())
@@ -200,23 +235,28 @@ class SubjectSlotController extends Controller
      * Método auxiliar para procesar los datos reales de la BBDD
      * Genera slots de 20 minutos entre start_time y end_time para cada fecha
      */
-    private function processRealSlotData($tiempolibre, $year, $month, $tutorId)
+    private function processRealSlotData($tiempolibre, $year, $month, $tutorId, ?int $studentId = null)
     {
         $processedData = [];      // Array final que se retorna
         $totalProcesados = 0;     // Contador para debug
 
-        // ===== PASO 1: OPTIMIZACIÓN DE CONSULTAS =====
-        // En lugar de consultar la BD por cada slot de 20 minutos,
-        // obtenemos TODAS las reservas del mes de una sola vez
+        $monthStart = Carbon::create($year, $month, 1)->startOfMonth();
+        $monthEnd = $monthStart->copy()->endOfMonth();
+
+        // Solo reservas realmente ocupantes (Aceptado=1, Pendiente=2, Cursando=6); nunca 3/4/5 (Regla D1)
         $reservasDelMes = SlotBooking::where('tutor_id', $tutorId)
-            ->whereYear('start_time', $year)    // Filtra por año
-            ->whereMonth('start_time', $month)  // Filtra por mes
-            ->get()
-            ->keyBy(function ($reserva) {
-                // Crea un índice usando la fecha/hora como clave
-                // Ejemplo: "2025-08-14 08:20:00" => objeto_reserva
-                return Carbon::parse($reserva->start_time)->format('Y-m-d H:i:s');
-            });
+            ->whereIn('status', BookingStatus::BUSY_STATUSES)
+            ->where('start_time', '<=', $monthEnd)
+            ->where('end_time', '>=', $monthStart)
+            ->get(['start_time', 'end_time']);
+
+        $reservasEstudiante = ($studentId && $studentId !== (int) $tutorId)
+            ? SlotBooking::where('student_id', $studentId)
+                ->whereIn('status', BookingStatus::BUSY_STATUSES)
+                ->where('start_time', '<=', $monthEnd)
+                ->where('end_time', '>=', $monthStart)
+                ->get(['start_time', 'end_time'])
+            : collect();
 
         // ===== PASO 2: PROCESAR CADA HORARIO DISPONIBLE DEL TUTOR =====
         foreach ($tiempolibre as $slot) {
@@ -261,23 +301,43 @@ class SubjectSlotController extends Controller
                     // --- 3.1: Formatear hora para mostrar ---
                     $timeString = $currentTime->format('H:i'); // Ej: "08:20"
 
-                    // --- 3.2: Crear clave para buscar en reservas ---
-                    $datetimeKey = $currentTime->format('Y-m-d H:i:s');
-                    // Ej: "2025-08-14 08:20:00"
+                    // --- 3.3: VERIFICAR SI ESTÁ OCUPADO POR SOLAPAMIENTO REAL (soporta reservas de 20/40/60+ min) ---
+                    $blockStart = $currentTime->copy();
+                    $blockEnd = $currentTime->copy()->addMinutes(20);
 
-                    // --- 3.3: VERIFICAR SI ESTÁ OCUPADO ---
-                    // Busca en el array de reservas si existe esta fecha/hora exacta
-                    // has() es mucho más rápido que consultar la BD cada vez
-                    $isBooked = $reservasDelMes->has($datetimeKey);
+                    $isBooked = false;
+                    foreach ($reservasDelMes as $reserva) {
+                        $rStart = Carbon::parse($reserva->start_time);
+                        $rEnd = Carbon::parse($reserva->end_time);
+                        if ($blockStart->lt($rEnd) && $blockEnd->gt($rStart)) {
+                            $isBooked = true;
+                            break;
+                        }
+                    }
+
+                    $studentBusyUntil = null;
+                    foreach ($reservasEstudiante as $stReserva) {
+                        $sStart = Carbon::parse($stReserva->start_time);
+                        $sEnd = Carbon::parse($stReserva->end_time);
+                        if ($blockStart->lt($sEnd) && $blockEnd->gt($sStart)) {
+                            $studentBusyUntil = $sEnd->format('H:i');
+                            break;
+                        }
+                    }
 
                     $totalProcesados++; // Contador para debug
 
                     // --- 3.4: AGREGAR SLOT AL RESULTADO ---
-                    $processedData[$day][] = [
+                    $slotEntry = [
                         'time' => $timeString,                           // "08:20"
-                        'status' => $isBooked ? 'occupied' : 'free',     // Estado del slot
-                        'slot_id' => $slot->id                           // ID del horario base
+                        'status' => $isBooked ? 'occupied' : 'free',     // Estado del slot del tutor
+                        'slot_id' => $slot->id,                          // ID del horario base
                     ];
+                    if ($studentBusyUntil !== null) {
+                        $slotEntry['student_busy'] = true;
+                        $slotEntry['student_busy_until'] = $studentBusyUntil;
+                    }
+                    $processedData[$day][] = $slotEntry;
 
                     // --- 3.5: AVANZAR 20 MINUTOS ---
                     // Pasa al siguiente slot de tiempo

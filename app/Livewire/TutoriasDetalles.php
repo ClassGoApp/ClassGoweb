@@ -276,57 +276,25 @@ public function saveFileEvent(
         $authUser = Auth::user();
 
         if ($authUser && $authUser->hasRole('tutor')) {
-            $settings = $authUser->accountSetting()
-                ->whereIn('meta_key', ['google_access_token', 'google_calendar_needs_reconnect'])
-                ->pluck('meta_value', 'meta_key');
-
-            $tokenRaw = $settings['google_access_token'] ?? null;
-            $tokenData = is_array($tokenRaw) && isset($tokenRaw['data']) ? $tokenRaw['data'] : $tokenRaw;
-            $needsReconnect = !empty($settings['google_calendar_needs_reconnect']['needs_reconnect']);
-
-            if ($needsReconnect) {
-                $googleCalendarStatus = 'needs_reconnect';
-            } elseif (empty($tokenData) || empty($tokenData['refresh_token'])) {
-                $googleCalendarStatus = 'missing';
-            }
+            $googleCalendarStatus = SlotBookingService::getTutorGoogleCalendarStatus((int) $authUser->id);
         }
 
         $directRequests = collect();
+        $studentDirectRequests = collect();
         $directRequestDurationOptions = array_keys(SlotBookingService::directRequestDurationOptions());
 
         if ($authUser && $authUser->hasRole('tutor')) {
-            $directRequests = DB::table('tutor_requests as tr')
-                ->leftJoin('profiles as sp', 'sp.user_id', '=', 'tr.student_id')
-                ->leftJoin('subjects as sub', 'sub.id', '=', 'tr.subject_id')
-                ->where('tr.tutor_id', $authUser->id)
-                ->whereIn('tr.status', ['pending', 'countered_by_student'])
-                ->orderByDesc('tr.created_at')
-                ->get([
-                    'tr.id',
-                    'tr.status',
-                    'tr.current_date',
-                    'tr.current_time',
-                    'tr.current_duration',
-                    'tr.note',
-                    'tr.tutor_token',
-                    'sub.name as subject_name',
-                    'sp.first_name as student_first_name',
-                    'sp.last_name as student_last_name',
-                    'sp.image as student_image',
-                ])
+            $directRequests = app(\App\Services\DirectScheduleRequestService::class)
+                ->listForUser($authUser, 'tutor', true)
                 ->map(function ($req) use ($directRequestDurationOptions) {
-                    $schedule = SlotBookingService::normalizeTutorRequestSchedule(
-                        $req->current_date,
-                        $req->current_time,
-                        $req->current_duration
-                    );
-                    $req->start_time_24h = $schedule['start_time_24h'];
-                    $req->display_time = $schedule['formatted_time'] ?: $req->current_time;
-                    $req->duration_label = in_array($schedule['duration_label'], $directRequestDurationOptions, true)
-                        ? $schedule['duration_label']
+                    $req->duration_label = in_array($req->duration_label, $directRequestDurationOptions, true)
+                        ? $req->duration_label
                         : '20 min';
                     return $req;
                 });
+        } elseif ($authUser && $authUser->hasRole('student')) {
+            $studentDirectRequests = app(\App\Services\DirectScheduleRequestService::class)
+                ->listForUser($authUser, 'student', false);
         }
 
         return view('livewire.tutorias-detalles', [
@@ -334,6 +302,7 @@ public function saveFileEvent(
             'selectedBooking' => $this->selectedBooking,
             'googleCalendarStatus' => $googleCalendarStatus,
             'directRequests' => $directRequests,
+            'studentDirectRequests' => $studentDirectRequests,
             'directRequestDurationOptions' => $directRequestDurationOptions,
         ])->layout('layouts.app');
     }

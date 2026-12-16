@@ -121,4 +121,49 @@ class SlotBooking extends Model
         // Pasamos el modelo hijo y el nombre del prefijo 'attachable'
         return $this->morphMany(Attachment::class, 'attachable');
     }
+
+    // -------------------------------------------------------------------------
+    // Scopes canónicos del Core (Nivel 1)
+    // -------------------------------------------------------------------------
+
+    public function scopeBusy($query)
+    {
+        return $query->whereIn('status', BookingStatus::BUSY_STATUSES);
+    }
+
+    public function scopeCompletable($query)
+    {
+        return $query->whereIn('status', BookingStatus::COMPLETABLE_STATUSES);
+    }
+
+    public function scopeOverlapping($query, $startAt, $endAt)
+    {
+        $startStr = $startAt instanceof \DateTimeInterface
+            ? $startAt->format('Y-m-d H:i:s')
+            : (string) $startAt;
+        $endStr = $endAt instanceof \DateTimeInterface
+            ? $endAt->format('Y-m-d H:i:s')
+            : (string) $endAt;
+
+        return $query->where('start_time', '<', $endStr)
+            ->where('end_time', '>', $startStr);
+    }
+
+    public function scopeForTutor($query, int $tutorId)
+    {
+        return $query->where('tutor_id', $tutorId);
+    }
+
+    public function scopeForStudent($query, int $studentId)
+    {
+        return $query->where('student_id', $studentId);
+    }
+
+    public function scopeActiveForDisplay($query)
+    {
+        return $query->whereNotIn('status', [
+            BookingStatus::NOT_COMPLETED,
+            BookingStatus::REJECTED,
+        ]);
+    }
 }

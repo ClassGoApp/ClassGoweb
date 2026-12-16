@@ -31,6 +31,12 @@ class User extends Authenticatable implements MustVerifyEmail, CanResetPasswordC
     use HasFactory, Notifiable, HasRoles, HasApiTokens, Chatable, CanResetPassword;
 
     /**
+     * Spatie Permission guard fijo en 'web' para que hasRole() funcione de forma
+     * consistente tanto en sesiones Web como en peticiones API autenticadas con Sanctum.
+     */
+    protected $guard_name = 'web';
+
+    /**
      * The attributes that are mass assignable.
      *
      * @var array<int, string>

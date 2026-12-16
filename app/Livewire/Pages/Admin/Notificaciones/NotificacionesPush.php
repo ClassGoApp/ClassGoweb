@@ -157,14 +157,22 @@ class NotificacionesPush extends Component
             ->count('user_id');
 
         $tutorsWithToken = DB::table('fcm_tokens')
-            ->join('model_has_roles', 'model_has_roles.model_id', '=', 'fcm_tokens.user_id')
-            ->where('model_has_roles.role_id', 2)
+            ->join('model_has_roles', function ($join) {
+                $join->on('model_has_roles.model_id', '=', 'fcm_tokens.user_id')
+                    ->where('model_has_roles.model_type', '=', \App\Models\User::class);
+            })
+            ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
+            ->where('roles.name', 'tutor')
             ->distinct('fcm_tokens.user_id')
             ->count('fcm_tokens.user_id');
 
         $studentsWithToken = DB::table('fcm_tokens')
-            ->join('model_has_roles', 'fcm_tokens.user_id', '=', 'model_has_roles.model_id')
-            ->where('model_has_roles.role_id', 3)
+            ->join('model_has_roles', function ($join) {
+                $join->on('model_has_roles.model_id', '=', 'fcm_tokens.user_id')
+                    ->where('model_has_roles.model_type', '=', \App\Models\User::class);
+            })
+            ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
+            ->where('roles.name', 'student')
             ->distinct('fcm_tokens.user_id')
             ->count('fcm_tokens.user_id');
         
