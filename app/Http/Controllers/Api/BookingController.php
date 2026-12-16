@@ -2,10 +2,12 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Casts\BookingStatus;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\SlotBookingResource;
 use App\Models\User;
 use App\Services\BookingService;
+use App\Services\DirectScheduleRequestService;
 use App\Services\SlotBookingService;
 use App\Http\Resources\SubjectGroupResource;
 use App\Services\SubjectService;
@@ -188,8 +190,8 @@ class BookingController extends Controller
         $booking->start_time = $startAt->toDateTimeString();  // Usar startAt calculado
         $booking->end_time = $endAt->toDateTimeString();      // Usar endAt calculado
         $booking->booked_at = now();
-        $booking->status = 1;  // Estado inicial
-        $booking->meta_data = json_encode($metaData);  // Incluir meta_data de storeBooking
+        $booking->status = BookingStatus::ACCEPTED;  // Estado inicial
+        $booking->meta_data = $metaData;  // El cast 'array' en SlotBooking serializa automáticamente
 
         // Generar link de reunión (usando SlotBookingService, como en storeBooking)
         $slotBookingService = app(SlotBookingService::class);
@@ -216,13 +218,47 @@ class BookingController extends Controller
         }
     }
 
-    public function storeSlotBooking(Request $request, CuponesService $cuponesService)
+    /**
+     * GET /api/tutor-requests
+     * Bandeja real desde BD de solicitudes de horario personalizado 1-a-1 para Tutor o Estudiante.
+     */
+    public function listTutorRequests(Request $request, DirectScheduleRequestService $directRequestService)
     {
+        $user = $request->user();
+        if (!$user) {
+            return response()->json(['success' => false, 'message' => 'No autenticado.'], 401);
+        }
 
-         $request->validate([
-            'subject_id'  => 'required|exists:subjects,id',
-            'tutor_id'    => 'required|exists:users,id',
-            'slot_id'     => 'required|string', // "15|12:00|12:20"
+        $requestedRole = $request->query('role');
+        if ($requestedRole !== null && !in_array($requestedRole, ['tutor', 'student'], true)) {
+            return response()->json(['success' => false, 'message' => 'Rol inválido.'], 422);
+        }
+
+        if ($requestedRole === 'tutor' && !$user->hasRole('tutor') && !$user->hasRole('admin')) {
+            return response()->json(['success' => false, 'message' => 'No tienes perfil de tutor.'], 403);
+        }
+
+        $resolvedRole = $requestedRole ?? ($user->hasRole('tutor') ? 'tutor' : 'student');
+        $onlyActionable = filter_var($request->query('actionable', false), FILTER_VALIDATE_BOOLEAN);
+
+        $requests = $directRequestService->listForUser($user, $resolvedRole, $onlyActionable);
+
+        return response()->json([
+            'success' => true,
+            'role' => $resolvedRole,
+            'requests' => $requests->values(),
+        ]);
+    }
+
+    public function storeSlotBooking(
+        Request $request,
+        CuponesService $cuponesService,
+        DirectScheduleRequestService $directRequestService
+    ) {
+        $request->validate([
+            'subject_id'          => 'required_without:tutor_request_token|nullable|exists:subjects,id',
+            'tutor_id'            => 'required_without:tutor_request_token|nullable|exists:users,id',
+            'slot_id'             => 'required_without:tutor_request_token|nullable|string', // "15|12:00|12:20"
             'coupon_id'           => 'nullable|exists:coupons,id',
             'is_free'             => 'nullable|in:0,1',
             'comprobante'         => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:5120',
@@ -232,40 +268,88 @@ class BookingController extends Controller
         DB::beginTransaction();
 
         try {
-            $studentId = $request->student_id;
+            $authUser = $request->user();
+            if ($authUser && !$authUser->hasRole('admin')) {
+                $studentId = (int) $authUser->id;
+            } else {
+                $studentId = (int) ($request->student_id ?? $authUser?->id ?? 0);
+            }
+
             $user = User::find($studentId);
 
             if (!$user) {
+                DB::rollBack();
                 return response()->json([
                     'success' => false,
                     'message' => 'Usuario no encontrado'
                 ], 404);
             }
 
-            // slot_id = "15|12:00|12:20"
-            $parts = explode('|', (string) $request->slot_id);
-            if (count($parts) !== 3) {
-                DB::rollBack();
-                return response()->json(['success' => false, 'message' => 'slot_id inválido'], 400);
+            $tutorId = (int) $request->input('tutor_id', 0);
+            $subjectId = (int) $request->input('subject_id', 0);
+            $baseSlotId = null;
+            $tutorRequestToken = trim((string) $request->input('tutor_request_token', ''));
+
+            if ($tutorRequestToken !== '' && !$request->filled('slot_id')) {
+                // Flujo limpio de Tutoría Directa 1-a-1: resuelve horario desde BD sin hack de slots
+                $resolved = $directRequestService->resolveBookingScheduleFromToken($tutorRequestToken, $studentId);
+                if (!$resolved['ok']) {
+                    DB::rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'code' => $resolved['code'],
+                        'message' => $resolved['message'],
+                    ], $resolved['http_status']);
+                }
+
+                $tutorId = $resolved['tutor_id'];
+                $subjectId = $resolved['subject_id'];
+                $startAt = $resolved['start_at'];
+                $endAt = $resolved['end_at'];
+                $dateStr = $startAt->format('Y-m-d');
+                $reqStart = $startAt->format('H:i');
+                $reqEnd = $endAt->format('H:i');
+            } else {
+                // Si se envía tutor_request_token junto con slot_id (clientes previos), validar propiedad y estado
+                if ($tutorRequestToken !== '') {
+                    $resolved = $directRequestService->resolveBookingScheduleFromToken($tutorRequestToken, $studentId);
+                    if (!$resolved['ok']) {
+                        DB::rollBack();
+                        return response()->json([
+                            'success' => false,
+                            'code' => $resolved['code'],
+                            'message' => $resolved['message'],
+                        ], $resolved['http_status']);
+                    }
+                    $tutorId = $tutorId ?: $resolved['tutor_id'];
+                    $subjectId = $subjectId ?: $resolved['subject_id'];
+                }
+
+                // slot_id = "15|12:00|12:20"
+                $parts = explode('|', (string) $request->slot_id);
+                if (count($parts) !== 3) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'slot_id inválido'], 400);
+                }
+
+                [$baseSlotId, $reqStart, $reqEnd] = $parts;
+                $baseSlotId = (int) $baseSlotId;
+
+                if (!$baseSlotId || !$reqStart || !$reqEnd) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'slot_id inválido'], 400);
+                }
+
+                $baseSlot = DB::table('user_subject_slots')->where('id', $baseSlotId)->first();
+                if (!$baseSlot) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'Horario base no encontrado'], 404);
+                }
+
+                $dateStr = Carbon::parse($baseSlot->date)->format('Y-m-d');
+                $startAt = Carbon::parse($dateStr . ' ' . $reqStart . ':00');
+                $endAt   = Carbon::parse($dateStr . ' ' . $reqEnd . ':00');
             }
-
-            [$baseSlotId, $reqStart, $reqEnd] = $parts;
-            $baseSlotId = (int) $baseSlotId;
-
-            if (!$baseSlotId || !$reqStart || !$reqEnd) {
-                DB::rollBack();
-                return response()->json(['success' => false, 'message' => 'slot_id inválido'], 400);
-            }
-
-            $baseSlot = DB::table('user_subject_slots')->where('id', $baseSlotId)->first();
-            if (!$baseSlot) {
-                DB::rollBack();
-                return response()->json(['success' => false, 'message' => 'Horario base no encontrado'], 404);
-            }
-
-            $dateStr = Carbon::parse($baseSlot->date)->format('Y-m-d');
-            $startAt = Carbon::parse($dateStr . ' ' . $reqStart . ':00');
-            $endAt   = Carbon::parse($dateStr . ' ' . $reqEnd . ':00');
 
             if ($endAt->lte($startAt)) {
                 DB::rollBack();
@@ -277,29 +361,32 @@ class BookingController extends Controller
                 return response()->json(['success' => false, 'message' => 'Ese horario ya pasó'], 400);
             }
 
-            // Evitar doble reserva o solapamiento (Aceptado=1, Pendiente=2, Cursando=6) con bloqueo pesimista
-            $exists = DB::table('slot_bookings')
-                ->where('tutor_id', (int) $request->tutor_id)
-                ->whereIn('status', [1, 2, 6])
-                ->where(function ($query) use ($startAt, $endAt) {
-                    $query->where('start_time', '<', $endAt->toDateTimeString())
-                          ->where('end_time', '>', $startAt->toDateTimeString());
-                })
-                ->lockForUpdate()
-                ->exists();
+            // Regla D1: Evitar doble reserva o solapamiento de ESTUDIANTE y TUTOR (Aceptado=1, Pendiente=2, Cursando=6)
+            $conflict = SlotBookingService::findScheduleConflict(
+                $tutorId,
+                $studentId,
+                $startAt,
+                $endAt,
+                null,
+                true
+            );
 
-            if ($exists) {
+            if ($conflict !== null) {
                 DB::rollBack();
                 return response()->json([
                     'success' => false,
-                    'message' => 'Este horario ya ha sido reservado por otro estudiante'
-                ], 400);
+                    'code' => $conflict['party'] === 'student' ? 'student_schedule_conflict' : 'tutor_schedule_conflict',
+                    'party' => $conflict['party'],
+                    'busy_until' => $conflict['busy_until'],
+                    'booking_id' => $conflict['booking_id'],
+                    'message' => $conflict['message'],
+                ], 409);
             }
 
             // 1) Validar que tutor tiene esa materia activa
             $userSubject = DB::table('user_subject')
-                ->where('user_id', (int) $request->tutor_id)
-                ->where('subject_id', (int) $request->subject_id)
+                ->where('user_id', $tutorId)
+                ->where('subject_id', $subjectId)
                 ->where('status', 'active')
                 ->first();
 
@@ -311,12 +398,12 @@ class BookingController extends Controller
                 ], 422);
             }
 
-            // 2) Precio desde profiles.price
-            $precioBase = (float) DB::table('profiles')
-                ->where('user_id', (int) $request->tutor_id)
+            // 2) Precio unitario por bloque de 20 min desde profiles.price
+            $precioUnitario = (float) DB::table('profiles')
+                ->where('user_id', $tutorId)
                 ->value('price');
 
-            if ($precioBase <= 0) {
+            if ($precioUnitario <= 0) {
                 DB::rollBack();
                 return response()->json([
                     'success' => false,
@@ -329,7 +416,7 @@ class BookingController extends Controller
             // =========================
             $couponId     = $request->input('coupon_id');
             $couponCodigo = null;
-            $descuentoPct = 0;
+            $descuentoPct = 0.0;
 
             if ($couponId) {
                 $cupon = Coupon::find($couponId);
@@ -358,17 +445,17 @@ class BookingController extends Controller
                 }
 
                 $descuentoPct = (float) ($cupon->descuento ?? 0);
-                $descuentoPct = max(0, min(100, $descuentoPct));
+                $descuentoPct = max(0.0, min(100.0, $descuentoPct));
             }
 
+            // Regla financiera única del Core: escalar por bloques reales de 20 min
+            $pricing = SlotBookingService::calculatePriceForRange($precioUnitario, $startAt, $endAt, $descuentoPct);
+            $precioBase = $pricing['base_price'];
+            $precioFinal = $pricing['final_price'];
+            $isFreeComputed = $pricing['is_free'];
 
-            $precioFinal = $precioBase * (1 - ($descuentoPct / 100));
-            if ($precioFinal < 0) $precioFinal = 0;
 
-            $isFreeComputed = $precioFinal <= 0.0001;
-
-
-            $bookingStatus  =  1;
+            $bookingStatus  = BookingStatus::ACCEPTED;
             $paymentStatus  = $isFreeComputed ? 2 : 1;
             $paymentMethod  = $isFreeComputed ? 'free' : 'transfer';
             $paymentMessage = $isFreeComputed
@@ -405,23 +492,26 @@ class BookingController extends Controller
 
 
             $metaData = [
-                'channel'      => 'app',
-                'date'         => $dateStr,
-                'start'        => $reqStart,
-                'end'          => $reqEnd,
-                'coupon_id'    => $couponId,
-                'coupon_code'  => $couponCodigo,
-                'discount_pct' => $descuentoPct,
-                'base_price'   => $precioBase,
-                'final_price'  => $precioFinal,
-                'is_free'      => $isFreeComputed ? 1 : 0,
+                'channel'          => 'app',
+                'date'             => $dateStr,
+                'start'            => $reqStart,
+                'end'              => $reqEnd,
+                'duration_minutes' => $pricing['duration_minutes'],
+                'blocks'           => $pricing['blocks'],
+                'unit_price'       => $precioUnitario,
+                'coupon_id'        => $couponId,
+                'coupon_code'      => $couponCodigo,
+                'discount_pct'     => $descuentoPct,
+                'base_price'       => $precioBase,
+                'final_price'      => $precioFinal,
+                'is_free'          => $isFreeComputed ? 1 : 0,
             ];
 
             // Crear la reserva usando el método adaptado (notificación diferida hasta confirmar DB::commit)
             $booking = $this->createBooking(
                 $studentId,
-                (int) $request->tutor_id,
-                (int) $request->subject_id,
+                $tutorId,
+                $subjectId,
                 $baseSlotId,
                 $startAt,
                 $endAt,
@@ -437,11 +527,6 @@ class BookingController extends Controller
             );
 
             $bookingId = $booking->id;  // Obtener ID del modelo
-
-            
-
-
-
 
             DB::table('slot_payments')->insert([
                 'slot_booking_id' => $bookingId,
@@ -489,11 +574,12 @@ class BookingController extends Controller
                 $cuponesService->cuponCanjeado($couponCodigo, $user);
             }
 
-            if ($request->filled('tutor_request_token')) {
+            if ($tutorRequestToken !== '') {
                 DB::table('tutor_requests')
-                    ->where('student_token', $request->tutor_request_token)
+                    ->where('student_token', $tutorRequestToken)
+                    ->where('student_id', $studentId)
                     ->update([
-                        'status'     => 'paid',
+                        'status'     => DirectScheduleRequestService::STATUS_PAID,
                         'updated_at' => now(),
                     ]);
             }
@@ -504,9 +590,12 @@ class BookingController extends Controller
             $this->dispatchBookingStatusNotification($booking);
 
             return response()->json([
-                'success'    => true,
-                'message'    => 'Reserva creada exitosamente',
-                'booking_id' => $bookingId
+                'success'          => true,
+                'message'          => 'Reserva creada exitosamente',
+                'booking_id'       => $bookingId,
+                'duration_minutes' => $pricing['duration_minutes'],
+                'blocks'           => $pricing['blocks'],
+                'session_fee'      => $precioFinal,
             ]);
         } catch (\Illuminate\Validation\ValidationException $e) {
             DB::rollBack();
@@ -718,37 +807,25 @@ class BookingController extends Controller
                     }
                 );
 
-                // Obtener TODOS los tokens FCM activos del tutor
-                $tutorTokens = DB::table('fcm_tokens')
-                    ->where('user_id', $tutor->id)
-                    ->whereNotNull('token')
-                    ->where('token', '!=', '')
-                    ->pluck('token')
-                    ->unique()
-                    ->toArray();
-
-                if (!empty($tutorTokens)) {
-                    $fcmService = new FcmService();
-                    $fcmService->sendNotificationToTokens(
-                        $tutorTokens,
-                        'Nueva solicitud de tutoría',
-                        "El estudiante {$studentName} te ha solicitado una tutoría de {$subjectName}.",
-                        [
-                            'type' => 'solicitud_tutor_personalizada',
-                            'screen' => 'solicitud_detalle',
-                            'data_tutor' => json_encode([
-                                'id' => $tutor->id,
-                                'nombre' => $studentName,
-                                'materia' => $subjectName,
-                                'date' => $preferredDate,
-                                'time' => $preferredTime,
-                                'duration' => $durationStr,
-                                'note' => $note,
-                                'token' => $tutorToken,
-                            ]),
-                        ]
-                    );
-                }
+                app(FcmService::class)->sendToUser(
+                    (int) $tutor->id,
+                    'Nueva solicitud de tutoría',
+                    "El estudiante {$studentName} te ha solicitado una tutoría de {$subjectName}.",
+                    [
+                        'type' => 'solicitud_tutor_personalizada',
+                        'screen' => 'solicitud_detalle',
+                        'data_tutor' => json_encode([
+                            'id' => $tutor->id,
+                            'nombre' => $studentName,
+                            'materia' => $subjectName,
+                            'date' => $preferredDate,
+                            'time' => $preferredTime,
+                            'duration' => $durationStr,
+                            'note' => $note,
+                            'token' => $tutorToken,
+                        ]),
+                    ]
+                );
                 $sent++;
             } catch (\Throwable $e) {
                 Log::error("solicitarTutor: error al enviar correo a {$tutor->email}: " . $e->getMessage());
@@ -831,7 +908,7 @@ class BookingController extends Controller
                     } else {
                         $isSlotBooked = DB::table('slot_bookings')
                             ->where('tutor_id', $request->tutor_id)
-                            ->whereIn('status', [1, 2, 6])
+                            ->whereIn('status', BookingStatus::BUSY_STATUSES)
                             ->where(function ($query) use ($startAt, $endAt) {
                                 $query->where('start_time', '<', $endAt->toDateTimeString())
                                       ->where('end_time', '>', $startAt->toDateTimeString());
@@ -864,7 +941,7 @@ class BookingController extends Controller
             ->orWhere('student_token', $token)
             ->first();
 
-        if (!$tRequest || in_array($tRequest->status, ['rejected', 'accepted'])) {
+        if (!$tRequest || !DirectScheduleRequestService::canMutateStatus($tRequest->status)) {
             return response()->json(['success' => false, 'message' => 'Solicitud no válida o ya finalizada.'], 422);
         }
 
@@ -906,33 +983,22 @@ class BookingController extends Controller
                             ->subject("❌ Solicitud de tutoría rechazada: {$subjectName}");
                 }
             );
-             // Obtener TODOS los tokens FCM activos del destinatario
-                $recipientTokens = DB::table('fcm_tokens')
-                    ->where('user_id', $recipient->id)
-                    ->whereNotNull('token')
-                    ->where('token', '!=', '')
-                    ->pluck('token')
-                    ->unique()
-                    ->toArray();
-
-                if (!empty($recipientTokens)) {
-                    $recipientToken = ($role === 'tutor') ? $tRequest->student_token : $tRequest->tutor_token;
-                    $fcmService = new FcmService();
-                    $fcmService->sendNotificationToTokens(
-                        $recipientTokens,
-                        'Solicitud de tutoría rechazada',
-                        "La solicitud de tutoría de {$subjectName} fue rechazada por {$senderName}.",
-                        [
-                            'type' => 'solicitud_tutor_personalizada',
-                            'screen' => 'solicitud_detalle',
-                            'data_tutor' => json_encode([
-                                'id' => $tRequest->id,
-                                'token' => $recipientToken,
-                                'status' => 'rejected',
-                            ]),
-                        ]
-                    );
-                }
+            // Notificación push centralizada
+            $recipientToken = ($role === 'tutor') ? $tRequest->student_token : $tRequest->tutor_token;
+            app(FcmService::class)->sendToUser(
+                (int) $recipient->id,
+                'Solicitud de tutoría rechazada',
+                "La solicitud de tutoría de {$subjectName} fue rechazada por {$senderName}.",
+                [
+                    'type' => 'solicitud_tutor_personalizada',
+                    'screen' => 'solicitud_detalle',
+                    'data_tutor' => json_encode([
+                        'id' => $tRequest->id,
+                        'token' => $recipientToken,
+                        'status' => 'rejected',
+                    ]),
+                ]
+            );
         } catch (\Throwable $e) {
             Log::error("rejectNegotiation error: " . $e->getMessage());
         }
@@ -947,7 +1013,7 @@ class BookingController extends Controller
             ->orWhere('student_token', $token)
             ->first();
 
-        if (!$tRequest || in_array($tRequest->status, ['rejected', 'accepted'])) {
+        if (!$tRequest || !DirectScheduleRequestService::canMutateStatus($tRequest->status)) {
             return response()->json(['success' => false, 'message' => 'Solicitud no válida o ya finalizada.'], 422);
         }
 
@@ -1006,31 +1072,20 @@ class BookingController extends Controller
                 ? "El tutor {$senderName} ha aceptado tu solicitud de tutoría de {$subjectName}."
                 : "El estudiante {$senderName} ha aceptado tu propuesta de tutoría de {$subjectName}.";
 
-            $recipientTokens = DB::table('fcm_tokens')
-                ->where('user_id', $recipient->id)
-                ->whereNotNull('token')
-                ->where('token', '!=', '')
-                ->pluck('token')
-                ->unique()
-                ->toArray();
-
-            if (!empty($recipientTokens)) {
-                $fcmService = new FcmService();
-                $fcmService->sendNotificationToTokens(
-                    $recipientTokens,
-                    'Propuesta de tutoría aceptada',
-                    $body,
-                    [
-                        'type' => 'solicitud_tutor_personalizada',
-                        'screen' => 'solicitud_detalle',
-                        'data_tutor' => json_encode([
-                            'id' => $tRequest->id,
-                            'token' => $recipientToken,
-                            'status' => 'accepted',
-                        ]),
-                    ]
-                );
-            }
+            app(FcmService::class)->sendToUser(
+                (int) $recipient->id,
+                'Propuesta de tutoría aceptada',
+                $body,
+                [
+                    'type' => 'solicitud_tutor_personalizada',
+                    'screen' => 'solicitud_detalle',
+                    'data_tutor' => json_encode([
+                        'id' => $tRequest->id,
+                        'token' => $recipientToken,
+                        'status' => 'accepted',
+                    ]),
+                ]
+            );
         } catch (\Throwable $e) {
             Log::error("acceptNegotiation FCM error: " . $e->getMessage());
         }
@@ -1052,7 +1107,7 @@ class BookingController extends Controller
             ->orWhere('student_token', $token)
             ->first();
 
-        if (!$tRequest || in_array($tRequest->status, ['rejected', 'accepted'])) {
+        if (!$tRequest || !DirectScheduleRequestService::canMutateStatus($tRequest->status)) {
             return response()->json(['success' => false, 'message' => 'Solicitud no válida o ya finalizada.'], 422);
         }
 
@@ -1121,35 +1176,24 @@ class BookingController extends Controller
 
         // Enviar notificación push (FCM)
         try {
-            $recipientTokens = DB::table('fcm_tokens')
-                ->where('user_id', $recipient->id)
-                ->whereNotNull('token')
-                ->where('token', '!=', '')
-                ->pluck('token')
-                ->unique()
-                ->toArray();
-
-            if (!empty($recipientTokens)) {
-                $fcmService = new FcmService();
-                $fcmService->sendNotificationToTokens(
-                    $recipientTokens,
-                    'Nueva contrapropuesta de tutoría',
-                    "{$senderName} ha enviado una contrapropuesta para la tutoría de {$subjectName}.",
-                    [
-                        'type' => 'solicitud_tutor_personalizada',
-                        'screen' => 'solicitud_detalle',
-                        'data_tutor' => json_encode([
-                            'id' => $tRequest->id,
-                            'token' => $recipientToken,
-                            'status' => $newStatus,
-                            'date' => $request->counter_date,
-                            'time' => $normalizedTime,
-                            'duration' => $normalizedDuration,
-                            'note' => $request->note ?? '',
-                        ]),
-                    ]
-                );
-            }
+            app(FcmService::class)->sendToUser(
+                (int) $recipient->id,
+                'Nueva contrapropuesta de tutoría',
+                "{$senderName} ha enviado una contrapropuesta para la tutoría de {$subjectName}.",
+                [
+                    'type' => 'solicitud_tutor_personalizada',
+                    'screen' => 'solicitud_detalle',
+                    'data_tutor' => json_encode([
+                        'id' => $tRequest->id,
+                        'token' => $recipientToken,
+                        'status' => $newStatus,
+                        'date' => $request->counter_date,
+                        'time' => $normalizedTime,
+                        'duration' => $normalizedDuration,
+                        'note' => $request->note ?? '',
+                    ]),
+                ]
+            );
         } catch (\Throwable $e) {
             Log::error("counterNegotiation FCM error: " . $e->getMessage());
         }
@@ -1165,25 +1209,44 @@ class BookingController extends Controller
             return response()->json(['success' => false, 'message' => 'Propuesta no encontrada.'], 404);
         }
 
-        if (in_array($tRequest->status, ['rejected'])) {
+        if ($tRequest->status === DirectScheduleRequestService::STATUS_PAID) {
+            return response()->json(['success' => false, 'message' => 'Esta propuesta ya fue pagada.'], 409);
+        }
+
+        if ($tRequest->status === DirectScheduleRequestService::STATUS_REJECTED) {
             return response()->json(['success' => false, 'message' => 'Esta propuesta ya fue rechazada.'], 422);
         }
 
-        $tutor = DB::table('users')->where('id', $tRequest->tutor_id)->first();
+        $tutor = DB::table('users')
+            ->leftJoin('profiles', 'users.id', '=', 'profiles.user_id')
+            ->where('users.id', $tRequest->tutor_id)
+            ->first(['users.id', 'profiles.first_name', 'profiles.last_name', 'profiles.price']);
         $subject = DB::table('subjects')->where('id', $tRequest->subject_id)->first();
 
-        $price = (float) DB::table('profiles')->where('user_id', $tRequest->tutor_id)->value('price');
+        $price = (float) ($tutor->price ?? 0);
+        $schedule = SlotBookingService::normalizeTutorRequestSchedule(
+            $tRequest->current_date,
+            $tRequest->current_time,
+            $tRequest->current_duration
+        );
+        $startAt = $schedule['start_at'] ?? Carbon::today();
+        $endAt = $schedule['end_at'] ?? $startAt->copy()->addMinutes($schedule['duration_minutes']);
+        $pricing = SlotBookingService::calculatePriceForRange($price, $startAt, $endAt, 0.0);
+        $tutorFullName = trim(($tutor->first_name ?? '') . ' ' . ($tutor->last_name ?? ''));
 
         return response()->json([
             'success'          => true,
             'tutor_id'         => $tRequest->tutor_id,
-            'tutor_name'       => $tutor->name ?? (isset($tutor->first_name) ? $tutor->first_name : 'Tutor'),
+            'tutor_name'       => $tutorFullName !== '' ? $tutorFullName : 'Tutor',
             'subject_id'       => $tRequest->subject_id,
-            'subject_name'     => $subject->name,
+            'subject_name'     => $subject?->name ?? 'Materia',
             'counter_date'     => $tRequest->current_date,
             'counter_time'     => $tRequest->current_time,
             'counter_duration' => $tRequest->current_duration,
+            'duration_minutes' => $schedule['duration_minutes'],
+            'blocks'           => $pricing['blocks'],
             'price'            => $price,
+            'estimated_price'  => $pricing['final_price'],
             'status'           => $tRequest->status,
         ]);
     }

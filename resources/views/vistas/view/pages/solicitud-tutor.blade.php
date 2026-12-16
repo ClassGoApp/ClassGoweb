@@ -1012,7 +1012,7 @@
             const res = await fetch(`/solicitud-clase/${token}/rechazar`, {
                 method: 'POST',
                 headers: {
-                    'X-CSR-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
                     'Accept': 'application/json'
                 }
             });
@@ -1049,7 +1049,7 @@
             const res = await fetch(`/solicitud-clase/${token}/aceptar`, {
                 method: 'POST',
                 headers: {
-                    'X-CSR-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
                     'Accept': 'application/json'
                 }
             });
@@ -1086,7 +1086,7 @@
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    'X-CSR-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
                     'Accept': 'application/json'
                 },
                 body: JSON.stringify({
@@ -1421,7 +1421,8 @@
                 if (data.errors) {
                     errorMsg += '\n' + Object.values(data.errors).flat().join('\n');
                 }
-                Swal.fire('Error', errorMsg, 'error');
+                const isConflict = response.status === 409;
+                Swal.fire(isConflict ? 'Horario no disponible' : 'Error', errorMsg, isConflict ? 'warning' : 'error');
             }
         } catch (e) {
             console.error("Error en submitPayment:", e);

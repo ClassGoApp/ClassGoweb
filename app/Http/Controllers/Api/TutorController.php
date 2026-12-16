@@ -659,6 +659,15 @@ class TutorController extends Controller
                 ], 422);
             }
 
+            $authUser = $request->user();
+            if ($authUser && (int) $authUser->id !== (int) $id && !$authUser->hasRole('admin')) {
+                return $this->error(
+                    data: null,
+                    message: 'No tienes permiso para modificar la disponibilidad de otro usuario',
+                    code: Response::HTTP_FORBIDDEN
+                );
+            }
+
             // Buscar el usuario
             $user = User::find($id);
             if (!$user) {
@@ -680,7 +689,22 @@ class TutorController extends Controller
 
             // Obtener el valor actual
             $oldValue = $user->available_for_tutoring;
-            $newValue = $request->available_for_tutoring;
+            $newValue = (int) $request->available_for_tutoring;
+
+            // Regla D3: no permitir activar disponibilidad sin Google Calendar conectado y vigente
+            if ($newValue === 1) {
+                $calendarStatus = \App\Services\SlotBookingService::getTutorGoogleCalendarStatus((int) $user->id);
+                if ($calendarStatus !== 'ok') {
+                    return response()->json([
+                        'success' => false,
+                        'google_calendar_required' => true,
+                        'google_calendar_status' => $calendarStatus,
+                        'message' => $calendarStatus === 'needs_reconnect'
+                            ? 'Tu conexión con Google Calendar expiró. Reconéctala antes de activar tu disponibilidad.'
+                            : 'Debes conectar tu Google Calendar antes de activar tu disponibilidad.',
+                    ], 422);
+                }
+            }
 
             // Actualizar el campo
             $user->available_for_tutoring = $newValue;

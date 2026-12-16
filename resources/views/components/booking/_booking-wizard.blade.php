@@ -2469,6 +2469,26 @@
         }
 
 
+        let bookingToastTimer = null;
+        function showBookingConflictToast(message) {
+            let toast = document.getElementById('cg-booking-conflict-toast');
+            if (!toast) {
+                toast = document.createElement('div');
+                toast.id = 'cg-booking-conflict-toast';
+                toast.setAttribute('role', 'alert');
+                toast.style.cssText = 'position:fixed;bottom:24px;right:24px;z-index:10050;max-width:380px;padding:12px 16px;border-radius:10px;background:#fef3c7;border:1px solid #f59e0b;color:#92400e;font-weight:600;font-size:14px;box-shadow:0 10px 25px rgba(15,23,42,0.18);transition:opacity .2s ease;';
+                document.body.appendChild(toast);
+            }
+            toast.textContent = message;
+            toast.style.display = 'block';
+            toast.style.opacity = '1';
+            clearTimeout(bookingToastTimer);
+            bookingToastTimer = setTimeout(() => {
+                toast.style.opacity = '0';
+                setTimeout(() => { toast.style.display = 'none'; }, 200);
+            }, 4500);
+        }
+
         function renderSlotsForDate(dateStr) {
             const slots = slotsByDate[dateStr] || [];
             selectedSlots = [];
@@ -2541,7 +2561,9 @@
                 const id = String(slot.id);
                 const [, start, end] = id.split('|');
 
-                const available = slot.available !== false;
+                const isStudentBusy = slot.student_busy === true;
+                const busyUntil = slot.student_busy_until || '';
+                const available = slot.available !== false && !isStudentBusy;
 
                 let chip = existing.get(id);
 
@@ -2558,15 +2580,40 @@
                 }
 
 
-                chip.innerHTML = `
+                chip.innerHTML = isStudentBusy
+                    ? `<span class="chip-time">${start} - ${end}</span><span style="font-size:11px;color:#b45309;font-weight:700;margin-left:4px;">Ocupado</span>`
+                    : `
       <span class="chip-time">${start} - ${end}</span>
       <span class="chip-dot"></span>
     `;
 
                 chip.classList.toggle('disabled', !available);
+                chip.classList.toggle('student-busy', isStudentBusy);
+                if (isStudentBusy) {
+                    chip.title = busyUntil
+                        ? `Ya tienes una tutoría ocupada hasta las ${busyUntil}.`
+                        : 'Ya tienes una tutoría en este horario.';
+                    chip.style.background = '#fef3c7';
+                    chip.style.borderColor = '#f59e0b';
+                    chip.style.color = '#92400e';
+                    chip.style.cursor = 'not-allowed';
+                } else {
+                    chip.title = '';
+                    chip.style.background = '';
+                    chip.style.borderColor = '';
+                    chip.style.color = '';
+                    chip.style.cursor = '';
+                }
 
 
                 chip.onclick = () => {
+                    if (isStudentBusy) {
+                        const msg = busyUntil
+                            ? `Ya tienes una tutoría ocupada hasta las ${busyUntil}. Elige otro horario.`
+                            : 'Ya tienes una tutoría reservada en ese horario. Elige otro horario.';
+                        showBookingConflictToast(msg);
+                        return;
+                    }
                     if (!available) return;
 
                     const idStr = String(slot.id);
@@ -3873,7 +3920,12 @@
                 loader.style.display = 'none';
                 navigationButtons.style.display = 'flex';
                 showPayUIAfterError();
-                alert(data.message || bookingText('booking_process_error', 'Error al procesar la reserva'));
+                const errMsg = data.message || bookingText('booking_process_error', 'Error al procesar la reserva');
+                if (response.status === 409) {
+                    showBookingConflictToast(errMsg);
+                } else {
+                    alert(errMsg);
+                }
 
             } catch (error) {
                 console.error('Error al procesar la reserva:', error);
