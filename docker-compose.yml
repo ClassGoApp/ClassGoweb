@@ -14,17 +14,30 @@ x-app: &app
     - path: .env          # opcional: si no existe, Compose no falla
       required: false
   environment: &app-env
-    # Se sobreescriben los valores del .env que apuntan a localhost
+    # Se sobreescriben los valores del .env para aislar 100% el entorno local
+    APP_ENV: local
+    APP_URL: ${DOCKER_APP_URL:-http://localhost:8080}
     DB_CONNECTION: mysql
     DB_HOST: mysql
     DB_PORT: 3306
     DB_DATABASE: ${DOCKER_DB_DATABASE:-classgo}
     DB_USERNAME: ${DOCKER_DB_USERNAME:-classgo}
     DB_PASSWORD: ${DOCKER_DB_PASSWORD:-secret}
+    # Correo 100% atrapado por Mailpit (NUNCA envía correos reales)
+    MAIL_MAILER: smtp
+    MAIL_HOST: mailpit
+    MAIL_PORT: 1025
+    MAIL_USERNAME: ""
+    MAIL_PASSWORD: ""
+    MAIL_ENCRYPTION: "null"
+    # FCM canal Android alineado con la App
+    FCM_ANDROID_CHANNEL_ID: ${FCM_ANDROID_CHANNEL_ID:-classgo_alerts_v2}
   volumes:
     - .:/var/www/html
     - vendor_data:/var/www/html/vendor
     - storage_data:/var/www/html/storage
+    # Montar explícitamente credenciales Firebase locales para que storage_data no las oculte
+    - ./storage/app/google:/var/www/html/storage/app/google:ro
   networks:
     - classgo
 
@@ -36,10 +49,12 @@ services:
       <<: *app-env
       INSTALL_DEPS: "true"
     ports:
-      - "${APP_PORT:-8080}:80"
+      - "0.0.0.0:${APP_PORT:-8080}:80"
     depends_on:
       mysql:
         condition: service_healthy
+      mailpit:
+        condition: service_started
     healthcheck:
       # Cualquier respuesta HTTP indica que Apache está vivo (aunque falten migraciones)
       test: ["CMD-SHELL", "curl -s -o /dev/null http://localhost/ || exit 1"]
@@ -63,6 +78,16 @@ services:
     depends_on:
       app:
         condition: service_healthy
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: classgo_mailpit
+    restart: unless-stopped
+    ports:
+      - "${MAILPIT_UI_PORT:-8025}:8025"
+      - "${MAILPIT_SMTP_PORT:-1025}:1025"
+    networks:
+      - classgo
 
   mysql:
     image: mysql:8.0

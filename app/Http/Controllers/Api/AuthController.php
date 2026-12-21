@@ -105,7 +105,7 @@ class AuthController extends Controller
                 // Intentar cargar sin address si hay problema
                 try {
                     $user->load([
-                        'profile:id,user_id,first_name,last_name,gender,recommend_tutor,intro_video,native_language,verified_at,slug,image,tagline,description,,phone_number,price,created_at,updated_at',
+                        'profile:id,user_id,first_name,last_name,gender,recommend_tutor,intro_video,native_language,verified_at,slug,image,tagline,description,phone_number,price,created_at,updated_at',
                         'roles',
                         'userWallet:id,user_id,amount'
                     ]);
@@ -117,7 +117,23 @@ class AuthController extends Controller
             }
 
 
-            $user->tokens()->where('name', 'lernen')->delete();
+            // Conservar sesiones multidispositivo activas (ej. celular + tablet); solo podar expirados y excedentes (>5)
+            $user->tokens()
+                ->where('name', 'lernen')
+                ->whereNotNull('expires_at')
+                ->where('expires_at', '<', now())
+                ->delete();
+            $keepTokenIds = $user->tokens()
+                ->where('name', 'lernen')
+                ->orderByDesc('id')
+                ->limit(4)
+                ->pluck('id');
+            if ($keepTokenIds->isNotEmpty()) {
+                $user->tokens()
+                    ->where('name', 'lernen')
+                    ->whereNotIn('id', $keepTokenIds)
+                    ->delete();
+            }
             $success['token']   =  $user->createToken('lernen', ['*'], now()->addDays(7))->plainTextToken;
             
             $success['user']    =  new UserResource($user);
@@ -207,23 +223,56 @@ class AuthController extends Controller
 
     public function updateFcmToken(Request $request)
     {
-        \Log::info('Entró a updateFcmToken', $request->all());
         $request->validate([
             'user_id' => 'nullable|exists:users,id',
             'fcm_token' => 'required|string',
+            'platform' => 'nullable|string|max:20',
+            'app_version' => 'nullable|string|max:30',
         ]);
-        \App\Models\FcmToken::updateOrCreate(
-            ['token' => $request->fcm_token],
-            ['user_id' => $request->input('user_id')]
-        );
+
+        $authUser = $request->user('sanctum') ?? $request->user();
+        $resolvedUserId = $authUser ? (int) $authUser->id : $request->input('user_id');
+
+        $attributes = ['user_id' => $resolvedUserId];
+
+        if (\Illuminate\Support\Facades\Schema::hasColumn('fcm_tokens', 'last_refreshed_at')) {
+            $attributes['last_refreshed_at'] = now();
+        }
+        if ($request->filled('platform') && \Illuminate\Support\Facades\Schema::hasColumn('fcm_tokens', 'platform')) {
+            $attributes['platform'] = strtolower(trim((string) $request->input('platform')));
+        }
+        if ($request->filled('app_version') && \Illuminate\Support\Facades\Schema::hasColumn('fcm_tokens', 'app_version')) {
+            $attributes['app_version'] = trim((string) $request->input('app_version'));
+        }
+
+        $tokenValue = trim((string) $request->fcm_token);
 
         try {
-            $fcmService = new \App\Services\FcmService();
-            $fcmService->subscribeToTopic('mass_notification', $request->fcm_token);
-        } catch (\Throwable $e) {
-            \Log::warning('No se pudo suscribir token al topic mass_notification', [
-                'error' => $e->getMessage(),
-            ]);
+            \App\Models\FcmToken::updateOrCreate(
+                ['token' => $tokenValue],
+                $attributes
+            );
+        } catch (\Illuminate\Database\QueryException $e) {
+            // Manejo seguro de carrera concurrente (ej. splash + login simultáneos con el mismo token único)
+            \App\Models\FcmToken::where('token', $tokenValue)->update($attributes);
+        }
+
+        \Log::info('AuthController::updateFcmToken actualizado', [
+            'user_id' => $resolvedUserId,
+            'platform' => $attributes['platform'] ?? null,
+            'app_version' => $attributes['app_version'] ?? null,
+            'token_hash' => substr(sha1($tokenValue), 0, 10),
+        ]);
+
+        if (!\App\Services\FcmService::isTopicBlockedInCurrentEnv('mass_notification')) {
+            try {
+                $fcmService = app(\App\Services\FcmService::class);
+                $fcmService->subscribeToTopic('mass_notification', $tokenValue);
+            } catch (\Throwable $e) {
+                \Log::warning('No se pudo suscribir token al topic mass_notification', [
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
 
         return response()->json(['message' => 'FCM token actualizado correctamente']);
@@ -290,14 +339,32 @@ class AuthController extends Controller
             'available_for_tutoring' => 'required|boolean',
         ]);
 
-        $user = Auth::user();
-        
+        $user = $request->user() ?? Auth::user();
+        if (!$user) {
+            return $this->error(message: 'No autenticado.', code: Response::HTTP_UNAUTHORIZED);
+        }
+
         // Verificar que el usuario sea tutor
-        if ($user->role !== 'tutor') {
+        if (!$user->hasRole('tutor')) {
             return $this->error(message: 'Solo los tutores pueden cambiar su disponibilidad.', code: Response::HTTP_FORBIDDEN);
         }
 
-        $user->available_for_tutoring = $request->available_for_tutoring;
+        // Regla D3: bloquear activar disponibilidad si falta o caducó Google Calendar
+        if ((bool) $request->available_for_tutoring) {
+            $calendarStatus = \App\Services\SlotBookingService::getTutorGoogleCalendarStatus((int) $user->id);
+            if ($calendarStatus !== 'ok') {
+                return response()->json([
+                    'status' => false,
+                    'google_calendar_required' => true,
+                    'google_calendar_status' => $calendarStatus,
+                    'message' => $calendarStatus === 'needs_reconnect'
+                        ? 'Tu conexión con Google Calendar expiró. Reconéctala antes de activar tu disponibilidad.'
+                        : 'Debes conectar tu Google Calendar antes de activar tu disponibilidad.',
+                ], Response::HTTP_UNPROCESSABLE_ENTITY);
+            }
+        }
+
+        $user->available_for_tutoring = (bool) $request->available_for_tutoring;
         $user->save();
 
         return $this->success(

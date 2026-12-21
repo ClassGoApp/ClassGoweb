@@ -71,6 +71,31 @@ class NotificacionController extends Controller
                 return $this->enviarNotificacionPrivada($tokens, $messaging, $request);
             }
 
+            if (FcmService::isTopicBlockedInCurrentEnv('tutor')) {
+                $localTutorTokens = DB::table('fcm_tokens')
+                    ->join('model_has_roles', function ($join) {
+                        $join->on('fcm_tokens.user_id', '=', 'model_has_roles.model_id')
+                            ->where('model_has_roles.model_type', '=', \App\Models\User::class);
+                    })
+                    ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
+                    ->where('roles.name', 'tutor')
+                    ->whereNotNull('fcm_tokens.token')
+                    ->where('fcm_tokens.token', '!=', '')
+                    ->distinct()
+                    ->pluck('fcm_tokens.token')
+                    ->toArray();
+
+                if (empty($localTutorTokens)) {
+                    return response()->json([
+                        'ok' => false,
+                        'local_safe_mode' => true,
+                        'message' => 'Modo LOCAL seguro: no hay tutores con token FCM en tu BD local (topic global "tutor" bloqueado para proteger producción).',
+                    ], 404);
+                }
+
+                return $this->enviarNotificacionPrivada($localTutorTokens, $messaging, $request);
+            }
+
             $message = CloudMessage::withTarget('topic', 'tutor')
                 ->withNotification(Notification::create(
                     $request->title,
@@ -203,7 +228,7 @@ class NotificacionController extends Controller
 
     private function handleMulticastFailures($result, array $tokens): void
     {
-        if (!method_exists($result, 'failures')) {
+        if (!is_object($result) || !method_exists($result, 'failures')) {
             return;
         }
 
@@ -287,10 +312,15 @@ class NotificacionController extends Controller
 
             if ($request->type == 'tutor') {
                 $tokens = DB::table('fcm_tokens')
-                    ->join('model_has_roles', 'fcm_tokens.user_id', '=', 'model_has_roles.model_id')
-                    ->where('model_has_roles.role_id', 2)
+                    ->join('model_has_roles', function ($join) {
+                        $join->on('fcm_tokens.user_id', '=', 'model_has_roles.model_id')
+                            ->where('model_has_roles.model_type', '=', \App\Models\User::class);
+                    })
+                    ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
+                    ->where('roles.name', 'tutor')
                     ->whereNotNull('fcm_tokens.token')
                     ->where('fcm_tokens.token', '!=', '')
+                    ->distinct()
                     ->pluck('fcm_tokens.token')
                     ->toArray();
 
@@ -302,10 +332,15 @@ class NotificacionController extends Controller
                 }
             } else if ($request->type == 'estudiante') {
                 $tokens = DB::table('fcm_tokens')
-                    ->join('model_has_roles', 'fcm_tokens.user_id', '=', 'model_has_roles.model_id')
-                    ->where('model_has_roles.role_id', 3)
+                    ->join('model_has_roles', function ($join) {
+                        $join->on('fcm_tokens.user_id', '=', 'model_has_roles.model_id')
+                            ->where('model_has_roles.model_type', '=', \App\Models\User::class);
+                    })
+                    ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
+                    ->where('roles.name', 'student')
                     ->whereNotNull('fcm_tokens.token')
                     ->where('fcm_tokens.token', '!=', '')
+                    ->distinct()
                     ->pluck('fcm_tokens.token')
                     ->toArray();
 
@@ -316,27 +351,53 @@ class NotificacionController extends Controller
                     ], 404);
                 }
             } else {
-                // Enviar la notificación promocional/general a través del topic mass_notification
-                $message = CloudMessage::withTarget('topic', 'mass_notification')
-                    ->withNotification(Notification::create(
-                        $request->title,
-                        $request->body
-                    ))
-                    ->withData([
-                        'type' => (string) ($request->type ?? 'general'),
-                        'screen' => (string) ($request->screen ?? 'feed'),
-                        'data' => json_encode($request->data ?? ''),
-                    ])
-                    ->withAndroidConfig($this->buildAndroidConfig())
-                    ->withApnsConfig($this->buildApnsConfig());
+                // Regla D5: En entorno local NUNCA disparar el topic global mass_notification de producción.
+                // En su lugar, enviar únicamente a los tokens QA presentes en la BD local.
+                if (FcmService::isTopicBlockedInCurrentEnv('mass_notification')) {
+                    $tokens = DB::table('fcm_tokens')
+                        ->whereNotNull('token')
+                        ->where('token', '!=', '')
+                        ->distinct()
+                        ->pluck('token')
+                        ->toArray();
 
-                $result = $messaging->send($message);
+                    if (empty($tokens)) {
+                        return response()->json([
+                            'ok' => false,
+                            'local_safe_mode' => true,
+                            'message' => 'Modo LOCAL seguro: no hay dispositivos QA con token FCM en tu BD local (topic global mass_notification bloqueado para proteger producción).',
+                        ], 404);
+                    }
 
-                return response()->json([
-                    'ok' => true,
-                    'message' => 'Notificación enviada al topic mass_notification',
-                    'result' => $result
-                ]);
+                    Log::info('NotificacionController: Modo LOCAL seguro activado para envío masivo general', [
+                        'local_tokens_count' => count($tokens),
+                        'title' => $request->title,
+                    ]);
+                } else {
+                    // Enviar la notificación promocional/general a través del topic mass_notification
+                    $message = CloudMessage::withTarget('topic', 'mass_notification')
+                        ->withNotification(Notification::create(
+                            $request->title,
+                            $request->body
+                        ))
+                        ->withData([
+                            'type' => (string) ($request->type ?? 'general'),
+                            'screen' => (string) ($request->screen ?? 'feed'),
+                            'data' => json_encode($request->data ?? ''),
+                        ])
+                        ->withAndroidConfig($this->buildAndroidConfig())
+                        ->withApnsConfig($this->buildApnsConfig());
+
+                    $result = $messaging->send($message);
+
+                    return response()->json([
+                        'ok' => true,
+                        'message' => 'Notificación enviada al topic mass_notification',
+                        'success_count' => 'Topic global (mass_notification)',
+                        'failure_count' => 0,
+                        'result' => $result
+                    ]);
+                }
             }
 
             // Preparar el request para enviarNotificacionGenerica
@@ -388,6 +449,18 @@ class NotificacionController extends Controller
                 $tokens = is_array($decoded) ? $decoded : [$tokens];
             }
 
+            $tokens = array_values(array_unique(array_filter($tokens, fn($t) => is_string($t) && trim($t) !== '')));
+            if (empty($tokens)) {
+                return response()->json([
+                    'ok' => false,
+                    'message' => 'No hay tokens válidos para enviar'
+                ], 400);
+            }
+
+            $failures = [];
+            $successCount = 0;
+            $failureCount = 0;
+
             if (count($tokens) === 1) {
                 try {
                     $message = CloudMessage::withTarget('token', $tokens[0])
@@ -403,6 +476,8 @@ class NotificacionController extends Controller
                         ->withAndroidConfig($this->buildAndroidConfig())
                         ->withApnsConfig($this->buildApnsConfig());
                     $result = $messaging->send($message);
+                    $successCount = 1;
+                    $failureCount = 0;
                 } catch (\Exception $e) {
                     if ($this->shouldRemoveTokenFromErrorMessage($e->getMessage()) || $this->shouldRemoveTokenFromErrorClass(get_class($e))) {
                         FcmToken::where('token', $tokens[0])->delete();
@@ -416,6 +491,9 @@ class NotificacionController extends Controller
                     return response()->json([
                         'ok' => false,
                         'message' => 'Error al enviar notificación a token individual',
+                        'success_count' => 0,
+                        'failure_count' => 1,
+                        'valid_tokens' => 1,
                         'error' => $e->getMessage()
                     ], 500);
                 }
@@ -435,24 +513,27 @@ class NotificacionController extends Controller
 
                 $result = $messaging->sendMulticast($message, $tokens);
                 $this->handleMulticastFailures($result, $tokens);
-            }
 
-            $failures = [];
+                if (is_object($result) && method_exists($result, 'failures')) {
+                    foreach ($result->failures()->getItems() as $failure) {
+                        $failures[] = [
+                            'token' => $failure->target()->value(),
+                            'error' => $failure->error()->getMessage(),
+                        ];
+                    }
+                    $failureCount = $result->failures()->count();
+                }
 
-            if (method_exists($result, 'failures')) {
-                foreach ($result->failures()->getItems() as $failure) {
-                    $failures[] = [
-                        'token' => $failure->target()->value(),
-                        'error' => $failure->error()->getMessage(),
-                    ];
+                if (is_object($result) && method_exists($result, 'successes')) {
+                    $successCount = $result->successes()->count();
                 }
             }
 
             return response()->json([
                 'ok' => true,
                 'message' => 'Proceso de envío terminado',
-                'success_count' => method_exists($result, 'successes') ? $result->successes()->count() : null,
-                'failure_count' => method_exists($result, 'failures') ? $result->failures()->count() : null,
+                'success_count' => $successCount,
+                'failure_count' => $failureCount,
                 'valid_tokens' => count($tokens),
                 'failures' => $failures,
             ]);

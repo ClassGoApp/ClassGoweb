@@ -86,6 +86,9 @@ class CriticalIntegrationTest extends TestCase
             $table->id();
             $table->unsignedBigInteger('user_id')->nullable();
             $table->string('token')->unique();
+            $table->string('platform', 20)->nullable();
+            $table->string('app_version', 30)->nullable();
+            $table->timestamp('last_refreshed_at')->nullable();
             $table->timestamps();
         });
 
@@ -347,8 +350,8 @@ class CriticalIntegrationTest extends TestCase
 
         $file = UploadedFile::fake()->image('comprobante.jpg');
 
-        // 1. Reserva exitosa con pago y comprobante
-        $res = $this->post('/api/slot-bookings', [
+        // 1. Reserva exitosa con pago y comprobante (autenticada vía Sanctum)
+        $res = $this->actingAs($student, 'sanctum')->post('/api/slot-bookings', [
             'student_id' => $student->id,
             'tutor_id' => $tutor->id,
             'subject_id' => $subjectId,
@@ -385,8 +388,8 @@ class CriticalIntegrationTest extends TestCase
             @unlink(public_path('storage/' . $payment->receipt_pdf));
         }
 
-        // 2. Protección contra solapamiento horario (10:10-10:30 choca con 10:00-10:20)
-        $overlapRes = $this->post('/api/slot-bookings', [
+        // 2. Protección contra solapamiento horario (10:10-10:30 choca con 10:00-10:20) -> HTTP 409 Conflict
+        $overlapRes = $this->actingAs($student2, 'sanctum')->post('/api/slot-bookings', [
             'student_id' => $student2->id,
             'tutor_id' => $tutor->id,
             'subject_id' => $subjectId,
@@ -394,7 +397,10 @@ class CriticalIntegrationTest extends TestCase
             'comprobante' => UploadedFile::fake()->image('comprobante2.jpg'),
         ]);
 
-        $overlapRes->assertStatus(400)->assertJson(['success' => false]);
+        $overlapRes->assertStatus(409)->assertJson([
+            'success' => false,
+            'party' => 'tutor',
+        ]);
         $this->assertSame(1, DB::table('slot_bookings')->count());
     }
 }

@@ -9,7 +9,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Throwable;
 use App\Mail\TutoriaInstanteNotificacionMail;
-
+use App\Services\FcmService;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 
@@ -180,6 +181,35 @@ class BatchesTick extends Command
 
                         $buttonUrl  = route('waitlist.accept', ['t' => $item->accept_token]);
                         $buttonText = 'Ir a lista de espera';
+
+                        // Enviar también notificación push FCM (antes solo se enviaba correo en las olas del cron)
+                        try {
+                            $isDirectBatch = ((int) ($batch->batch_size ?? 0) === 1);
+                            $batchMode = $isDirectBatch ? 'direct' : 'broadcast';
+                            $fcmService = app(FcmService::class);
+                            $fcmService->sendToUser(
+                                (int) $item->user_id,
+                                $isDirectBatch ? 'Solicitud de tutoría directa' : 'Solicitud de tutoría al instante',
+                                $isDirectBatch
+                                    ? "Un estudiante te solicitó directamente para {$subjectName}. Entra a la sala para aceptar."
+                                    : "Tienes una solicitud de tutoría al instante para {$subjectName}. Entra y espera a ser elegido.",
+                                [
+                                    'type' => 'tutoria_instant',
+                                    'screen' => 'solicitud_tutor',
+                                    'mode' => $batchMode,
+                                    'data_tutor' => json_encode([
+                                        'id' => (int) $item->user_id,
+                                        'nombre' => $tutorName,
+                                        'materia' => $subjectName,
+                                        'batch_id' => (int) $batch->id,
+                                        'mode' => $batchMode,
+                                        'accept_token' => $item->accept_token,
+                                    ]),
+                                ]
+                            );
+                        } catch (Throwable $fcmErr) {
+                            Log::warning("BatchesTick: fallo FCM item {$item->id} (continuando con email): " . $fcmErr->getMessage());
+                        }
 
                         Mail::to($email)->send(new TutoriaInstanteNotificacionMail(
                             tutorName: $tutorName,

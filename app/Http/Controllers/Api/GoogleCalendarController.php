@@ -419,16 +419,20 @@ class GoogleCalendarController extends Controller
             $user = Auth::user();
             $userService = new UserService($user);
             $accountSettings = $userService->getAccountSetting();
-            
-            $isConnected = !empty($accountSettings['google_access_token']);
+
+            $calendarStatus = \App\Services\SlotBookingService::getTutorGoogleCalendarStatus((int) $user->id);
+            $isConnected = $calendarStatus === 'ok';
+            $needsReconnect = $calendarStatus === 'needs_reconnect';
             $calendarInfo = $accountSettings['google_calendar_info'] ?? null;
-            
+
             return response()->json([
                 'success' => true,
                 'data' => [
                     'connected' => $isConnected,
+                    'status' => $calendarStatus,
+                    'needs_reconnect' => $needsReconnect,
                     'calendar_info' => $calendarInfo,
-                    'has_valid_token' => $isConnected && !empty($accountSettings['google_access_token']['access_token'])
+                    'has_valid_token' => $isConnected,
                 ]
             ]);
 

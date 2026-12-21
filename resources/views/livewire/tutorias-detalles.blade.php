@@ -202,6 +202,73 @@
         </div>
     @endif
 
+    @if(auth()->user()?->hasRole('student') && isset($studentDirectRequests) && $studentDirectRequests->isNotEmpty())
+        <div class="cg-student-requests-card"
+             style="margin-bottom: 18px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 18px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);">
+            <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px;">
+                <h4 style="margin: 0; font-size: 1rem; font-weight: 700; color: #0f172a;">Mis solicitudes enviadas</h4>
+                <span style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; font-size: 0.78rem; font-weight: 600; padding: 2px 9px; border-radius: 999px;">
+                    {{ $studentDirectRequests->count() }}
+                </span>
+            </div>
+
+            <div style="display: flex; flex-direction: column; gap: 10px;">
+                @foreach($studentDirectRequests as $req)
+                    @php
+                        $tutorName = trim(($req->tutor_first_name ?? '') . ' ' . ($req->tutor_last_name ?? '')) ?: 'Tutor';
+                        $initials = collect(explode(' ', $tutorName))->filter()->take(2)->map(fn($p) => mb_strtoupper(mb_substr($p, 0, 1)))->implode('');
+                        $formattedDate = $req->current_date ? \Carbon\Carbon::parse($req->current_date)->format('d/m/Y') : '';
+                        $statusMeta = match($req->status) {
+                            'accepted' => ['label' => 'Aceptada · Lista para pagar', 'bg' => '#ecfdf5', 'color' => '#047857', 'border' => '#a7f3d0'],
+                            'countered_by_tutor' => ['label' => 'Contraoferta del tutor', 'bg' => '#fff7ed', 'color' => '#c2410c', 'border' => '#fed7aa'],
+                            'countered_by_student' => ['label' => 'Contraoferta enviada', 'bg' => '#eff6ff', 'color' => '#1d4ed8', 'border' => '#bfdbfe'],
+                            'paid' => ['label' => 'Pagada y reservada', 'bg' => '#f0fdf4', 'color' => '#166534', 'border' => '#bbf7d0'],
+                            'rejected' => ['label' => 'Rechazada', 'bg' => '#fef2f2', 'color' => '#b91c1c', 'border' => '#fecaca'],
+                            default => ['label' => 'Pendiente de respuesta', 'bg' => '#f8fafc', 'color' => '#475569', 'border' => '#cbd5e1'],
+                        };
+                        $detailUrl = route('tutor-request.negotiate', ['token' => $req->student_token]);
+                        $payUrl = $detailUrl . '?open_payment=1';
+                    @endphp
+                    <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 12px 14px; border: 1px solid #f1f5f9; border-radius: 10px; background: #f8fafc;">
+                        <div style="display: flex; align-items: center; gap: 12px; min-width: 220px; flex: 1;">
+                            <div style="width: 38px; height: 38px; border-radius: 50%; background: #e0f2fe; color: #0369a1; font-weight: 700; font-size: 0.85rem; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
+                                {{ $initials ?: 'T' }}
+                            </div>
+                            <div>
+                                <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px;">
+                                    <span style="font-weight: 600; color: #0f172a; font-size: 0.94rem;">{{ $tutorName }}</span>
+                                    <span style="background: {{ $statusMeta['bg'] }}; color: {{ $statusMeta['color'] }}; border: 1px solid {{ $statusMeta['border'] }}; font-size: 0.74rem; font-weight: 600; padding: 2px 8px; border-radius: 999px;">
+                                        {{ $statusMeta['label'] }}
+                                    </span>
+                                </div>
+                                <div style="font-size: 0.83rem; color: #475569; margin-top: 2px;">
+                                    {{ $req->subject_name ?? 'Tutoría' }}
+                                    @if($formattedDate) · {{ $formattedDate }} @endif
+                                    @if(!empty($req->display_time)) · {{ $req->display_time }} @endif
+                                    @if(!empty($req->duration_label)) ({{ $req->duration_label }}) @endif
+                                    @if(($req->estimated_price ?? 0) > 0) · <strong>Bs. {{ number_format((float) $req->estimated_price, 2) }}</strong> @endif
+                                </div>
+                            </div>
+                        </div>
+
+                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            @if(!empty($req->can_pay))
+                                <a href="{{ $payUrl }}"
+                                   style="padding: 7px 14px; border-radius: 8px; background: #219ebc; color: #ffffff; font-size: 0.84rem; font-weight: 600; text-decoration: none;">
+                                    Pagar ahora
+                                </a>
+                            @endif
+                            <a href="{{ $detailUrl }}"
+                               style="padding: 7px 12px; border-radius: 8px; border: 1px solid #cbd5e1; background: #ffffff; color: #334155; font-size: 0.84rem; font-weight: 600; text-decoration: none;">
+                                Ver detalle
+                            </a>
+                        </div>
+                    </div>
+                @endforeach
+            </div>
+        </div>
+    @endif
+
     <div class="cg-ma-layout">
 
         <aside class="cg-ma-sidebar">

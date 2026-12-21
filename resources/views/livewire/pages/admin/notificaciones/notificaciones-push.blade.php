@@ -15,6 +15,15 @@
                 </div>
 
                 <!-- Alert Messages -->
+                @if (app()->environment('local'))
+                    <div class="alert d-flex align-items-center" role="alert" style="border-radius: 12px; padding: 14px 18px; border: 1px solid #ffe082; background-color: #fff8e1; color: #795548; margin-bottom: 20px;">
+                        <i class="fas fa-shield-alt" style="font-size: 1.2rem; margin-right: 12px; color: #fb8500;"></i>
+                        <div style="font-size: 0.85rem;">
+                            <strong>Modo LOCAL Seguro (Regla D5):</strong> Todos los envíos (incluyendo <em>Todos los Usuarios</em>) solo se envían a los tokens guardados en tu BD local. El topic global de producción está bloqueado automáticamente.
+                        </div>
+                    </div>
+                @endif
+
                 @if (session()->has('success'))
                     <div class="alert alert-success d-flex align-items-center" role="alert" style="border-radius: 12px; padding: 15px 20px; border: none; background-color: #e8f5e9; color: #2e7d32; box-shadow: 0 4px 12px rgba(46, 125, 50, 0.08); margin-bottom: 25px;">
                         <i class="fas fa-check-circle" style="font-size: 1.25rem; margin-right: 12px;"></i>

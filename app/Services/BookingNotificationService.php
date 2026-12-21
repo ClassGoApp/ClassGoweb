@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Casts\BookingStatus;
 use App\Models\FcmToken;
 use App\Models\SlotBooking;
 use App\Models\User;
@@ -21,46 +22,44 @@ class BookingNotificationService
      * @param string $newStatus
      * @return void
      */
-    public function handleStatusChangeNotification(SlotBooking $booking, string $oldStatus, string $newStatus): void
+    public function handleStatusChangeNotification(SlotBooking $booking, int|string $oldStatus, int|string $newStatus): void
     {
+        $normalizedStatus = BookingStatus::normalize($newStatus);
+
         Log::info('BookingNotificationService: Procesando cambio de estado', [
             'booking_id' => $booking->id,
             'old_status' => $oldStatus,
             'new_status' => $newStatus,
-            'old_status_type' => gettype($oldStatus),
-            'new_status_type' => gettype($newStatus)
+            'normalized_status' => $normalizedStatus,
         ]);
 
         // Cargar relaciones necesarias
         $booking->load(['tutor', 'booker', 'subject']);
 
-        // Caso 1: Cambio a "Aceptado" - Notificar al tutor Y al estudiante
-        if ($newStatus === 'Aceptado' || $newStatus === '1' || $newStatus === 1) {
+        // Caso 1: Cambio a "Aceptado" (1) - Notificar al tutor Y al estudiante
+        if ($normalizedStatus === BookingStatus::ACCEPTED) {
             Log::info('BookingNotificationService: Enviando notificaciones de aceptación');
             $this->sendAcceptedNotificationToTutor($booking);
             $this->sendAcceptedNotificationToStudent($booking);
         }
 
-        // Caso 2: Cambio a "Pendiente" - Notificar al tutor sobre nueva solicitud
-        if ($newStatus === 'Pendiente' || $newStatus === '2' || $newStatus === 2) {
+        // Caso 2: Cambio a "Pendiente" (2) - Notificar al tutor sobre nueva solicitud
+        if ($normalizedStatus === BookingStatus::PENDING) {
             Log::info('BookingNotificationService: Enviando notificación de solicitud pendiente al tutor');
             $this->sendPendingNotificationToTutor($booking);
         }
 
-        // Caso 3: Cambio a "Rechazado" - Notificar al estudiante
-        if ($newStatus === 'Rechazado' || $newStatus === '4' || $newStatus === 4) {
+        // Caso 3: Cambio a "Rechazado" (4) - Notificar al estudiante
+        if ($normalizedStatus === BookingStatus::REJECTED) {
             Log::info('BookingNotificationService: Enviando notificación de rechazo al estudiante');
             $this->sendRejectedNotificationToStudent($booking);
         }
 
-        // Caso 4: Cambio a "Cursando" - Notificar solo al estudiante
-        if ($newStatus === 'Cursando' || $newStatus === '6' || $newStatus === 6) {
+        // Caso 4: Cambio a "Cursando" (6) - Notificar solo al estudiante
+        if ($normalizedStatus === BookingStatus::IN_PROGRESS) {
             Log::info('BookingNotificationService: Enviando notificación de cursando');
             $this->sendCursandoNotificationToStudent($booking);
         }
-
-        // // Siempre emitir evento de broadcasting para la app móvil
-        // $this->emitBroadcastingEvent($booking, $newStatus);
     }
 
     /**
@@ -86,8 +85,8 @@ class BookingNotificationService
             $student = User::find($booking->student_id);
 
             $notificationData = [
-                'tutorName' => $tutor->profile->full_name ?? 'Tutor',
-                'studentName' => $student ? ($student->profile->full_name ?? 'Estudiante') : 'Estudiante',
+                'tutorName' => $tutor->profile?->full_name ?? 'Tutor',
+                'studentName' => $student?->profile?->full_name ?? 'Estudiante',
                 'bookingDetails' => [
                     'id' => $booking->id,
                     'start_time' => $booking->start_time,
@@ -108,6 +107,7 @@ class BookingNotificationService
                 'data' => [
                     'booking_id' => (string) $booking->id,
                     'type' => 'booking_accepted',
+                    'screen' => 'booking_detail',
                     'status' => 'Aceptado'
                 ]
             ]);
@@ -148,8 +148,8 @@ class BookingNotificationService
             $tutor = User::find($booking->tutor_id);
 
             $notificationData = [
-                'studentName' => $student->profile->full_name ?? 'Estudiante',
-                'tutorName' => $tutor ? ($tutor->profile->full_name ?? 'Tutor') : 'Tutor',
+                'studentName' => $student->profile?->full_name ?? 'Estudiante',
+                'tutorName' => $tutor?->profile?->full_name ?? 'Tutor',
                 'bookingDetails' => [
                     'id' => $booking->id,
                     'start_time' => $booking->start_time,
@@ -170,6 +170,7 @@ class BookingNotificationService
                 'data' => [
                     'booking_id' => (string) $booking->id,
                     'type' => 'booking_accepted',
+                    'screen' => 'booking_detail',
                     'status' => 'Aceptado'
                 ]
             ]);
@@ -210,8 +211,8 @@ class BookingNotificationService
             $tutor = User::find($booking->tutor_id);
 
             $notificationData = [
-                'studentName' => $student->profile->full_name ?? 'Estudiante',
-                'tutorName' => $tutor ? ($tutor->profile->full_name ?? 'Tutor') : 'Tutor',
+                'studentName' => $student->profile?->full_name ?? 'Estudiante',
+                'tutorName' => $tutor?->profile?->full_name ?? 'Tutor',
                 'bookingDetails' => [
                     'id' => $booking->id,
                     'start_time' => $booking->start_time,
@@ -231,6 +232,7 @@ class BookingNotificationService
                 'data' => [
                     'booking_id' => (string) $booking->id,
                     'type' => 'booking_cursando',
+                    'screen' => 'booking_detail',
                     'status' => 'Cursando'
                 ]
             ]);
@@ -256,7 +258,7 @@ class BookingNotificationService
                 return;
             }
             $student = User::find($booking->student_id);
-            $studentName = $student ? ($student->profile->full_name ?? 'Estudiante') : 'Estudiante';
+            $studentName = $student?->profile?->full_name ?? 'Estudiante';
             $sessionDate = $booking->start_time ? date('d/m/Y H:i', strtotime($booking->start_time)) : 'Fecha por confirmar';
 
             $this->sendPushNotification($tutor, [
@@ -265,6 +267,7 @@ class BookingNotificationService
                 'data' => [
                     'booking_id' => (string) $booking->id,
                     'type' => 'booking_pending',
+                    'screen' => 'booking_detail',
                     'status' => 'Pendiente',
                 ],
             ]);
@@ -284,7 +287,7 @@ class BookingNotificationService
                 return;
             }
             $tutor = User::find($booking->tutor_id);
-            $tutorName = $tutor ? ($tutor->profile->full_name ?? 'Tutor') : 'Tutor';
+            $tutorName = $tutor?->profile?->full_name ?? 'Tutor';
 
             $this->sendPushNotification($student, [
                 'title' => '❌ Reserva no confirmada',
@@ -292,6 +295,7 @@ class BookingNotificationService
                 'data' => [
                     'booking_id' => (string) $booking->id,
                     'type' => 'booking_rejected',
+                    'screen' => 'booking_detail',
                     'status' => 'Rechazado',
                 ],
             ]);
@@ -365,7 +369,7 @@ class BookingNotificationService
                 'body' => $body
             ]);
 
-            $fcmService = new \App\Services\FcmService();
+            $fcmService = app(FcmService::class);
             $results = $fcmService->sendNotificationToTokens($tokens, $title, $body, $notificationData);
 
             foreach ($results as $result) {
@@ -454,7 +458,10 @@ class BookingNotificationService
     private function sendManualEmailToStudent(User $student, array $data): void
     {
         try {
-            $subject = '✅ Tu tutoría ha sido aceptada - ' . ($data['tutorName'] ?? 'Tutor');
+            $isCursando = (($data['bookingDetails']['status'] ?? '') === 'Cursando');
+            $subject = $isCursando
+                ? '🚀 ¡Tu tutoría está comenzando! - ' . ($data['tutorName'] ?? 'Tutor')
+                : '✅ Tu tutoría ha sido aceptada - ' . ($data['tutorName'] ?? 'Tutor');
             
             Log::info('Iniciando generación de contenido de email para estudiante', [
                 'student_id' => $student->id,

@@ -23,18 +23,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libxml2-dev \
         libzip-dev \
         libicu-dev \
+        libsqlite3-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Extensiones PHP requeridas por Laravel y los paquetes del proyecto
+# Extensiones PHP requeridas por Laravel, PHPUnit (sqlite) y paquetes del proyecto
 RUN docker-php-ext-configure gd --with-freetype --with-jpeg \
     && docker-php-ext-install -j"$(nproc)" \
-        pdo pdo_mysql mbstring exif pcntl bcmath gd zip intl opcache
+        pdo pdo_mysql pdo_sqlite mbstring exif pcntl bcmath gd zip intl opcache
 
 # Composer
 COPY --from=composer:2.7 /usr/bin/composer /usr/bin/composer
 
-# Apache: mod_rewrite + vhost de Laravel + ServerName para evitar warnings
-RUN a2enmod rewrite \
+# Apache: mod_rewrite + mod_headers + vhost de Laravel + ServerName para evitar warnings
+RUN a2enmod rewrite headers \
     && echo "ServerName localhost" > /etc/apache2/conf-available/servername.conf \
     && a2enconf servername
 COPY apache.conf /etc/apache2/sites-available/000-default.conf

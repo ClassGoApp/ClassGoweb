@@ -68,33 +68,22 @@ Route::get('subject-groups', [UserSubjectController::class, 'getSubjectGroups'])
 Route::get('subject-groups/{groupId}/subjects', [UserSubjectController::class, 'getSubjectsByGroup']);
 Route::get('tutor-subjects/available', [UserSubjectController::class, 'getAvailableSubjects']);
 Route::get('users/{userId}/subjects', [UserSubjectController::class, 'index']);
-Route::post('users/{userId}/subj
-ects', [UserSubjectController::class, 'store']);
 
-Route::apiResource('tutor-subjects',                            UserSubjectController::class)->only(['index','show','store','update','destroy']);
+Route::apiResource('tutor-subjects',                            UserSubjectController::class)->only(['index','show']);
 
-// Rutas adicionales para gestión de materias de tutores
+// Rutas adicionales para gestión de materias de tutores (lectura)
 Route::get('tutor-subjects/groups', [UserSubjectController::class, 'getSubjectGroups']);
 Route::get('tutor-subjects/groups/{groupId}/subjects', [UserSubjectController::class, 'getSubjectsByGroup']);
 Route::get('tutor-subjects/available', [UserSubjectController::class, 'getAvailableSubjects']);
 
-// Ruta para eliminar materia del tutor (eliminar relación user_subject)
-Route::delete('tutor/{tutor_id}/subjects/{subject_id}', [UserSubjectController::class, 'removeTutorSubject']);
-
-// Ruta de prueba para verificar que las rutas API funcionan
-Route::post('test-api', function() {
+// Ruta de diagnóstico de salud básica de API (solo lectura)
+Route::get('test-api', function() {
     return response()->json([
         'success' => true,
         'message' => 'API funcionando correctamente',
         'timestamp' => now()
     ]);
 });
-
-// Ruta de prueba para el controlador UserSubjectController
-Route::post('test-controller', [UserSubjectController::class, 'test']);
-
-// Ruta de prueba para simular el store
-Route::post('test-store', [UserSubjectController::class, 'testStore']);
 
 // ===== USER COUPONS ROUTES =====
 Route::get('user-coupons', [UserCouponController::class, 'getUserCoupons']);
@@ -165,7 +154,48 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/bookings/{booking}/receipt', [SubjectPickerController::class, 'studentUploadReceipt']);
     Route::get('/bookings/{booking}/status', [SubjectPickerController::class, 'studentBookingStatus']);
     Route::get('/bookings/{booking}/meet', [SubjectPickerController::class, 'studentMeet']);
+
+    // 5. Tutoría Directa (Horario Personalizado 1-a-1)
     Route::post('solicitar-tutor', [BookingController::class, 'solicitarTutor']);
+    Route::get('tutor-requests', [BookingController::class, 'listTutorRequests']);
+
+    // 6. Reservas, Slots, Estados, Perfil y Métodos QR (protegidos con auth:sanctum)
+    Route::post('slot-bookings', [BookingController::class, 'storeSlotBooking']);
+    Route::post('test-payment-upload', [BookingController::class, 'storePaymentSlotBooking']);
+    Route::get('user/bookings', [BookingController::class, 'getUpComingBooking']);
+
+    Route::post('booking/change-to-cursando', [BookingStatusController::class, 'changeToCursando']);
+    Route::post('booking/change-to-aceptado', [BookingStatusController::class, 'changeToAceptado']);
+
+    Route::post('tutor/slots', [SubjectSlotController::class, 'createUserSubjectSlot']);
+    Route::delete('tutor/slots', [SubjectSlotController::class, 'deleteUserSubjectSlot']);
+    Route::post('/tutor/waitlist/accept', [SubjectPickerController::class, 'acceptWaitlist']);
+    Route::post('tutor/availability', [AuthController::class, 'updateTutoringAvailability']);
+    Route::put('user/{id}/tutoring-availability', [TutorController::class, 'updateTutoringAvailability']);
+
+    Route::post('users/{userId}/subjects', [UserSubjectController::class, 'store']);
+    Route::apiResource('tutor-subjects', UserSubjectController::class)->only(['store','update','destroy']);
+    Route::delete('tutor/{tutor_id}/subjects/{subject_id}', [UserSubjectController::class, 'removeTutorSubject']);
+
+    Route::post('qr-payout-methods', [QrPayoutController::class, 'storeQrPayoutMethod']);
+    Route::post('qr-payout-methods/{user_id}/update', [QrPayoutController::class, 'updateQrPayoutMethod']);
+    Route::delete('qr-payout-methods/{user_id}', [QrPayoutController::class, 'deleteQrPayoutMethod']);
+
+    Route::post('user/{id}/profile-image', [ProfileController::class, 'updateProfileImage']);
+    Route::post('user/{id}/profile-files', [ProfileController::class, 'updateUserProfileFiles']);
+    Route::delete('user/{id}/profile-video', [ProfileController::class, 'deleteProfileVideo']);
+    Route::put('user/{id}/profile', [ProfileController::class, 'updateUserProfile']);
+    Route::post('user/{id}/profile-price', [ProfileController::class, 'updateProfilePrice']);
+
+    Route::post('favourites/{studentId}/{tutorId}/add', [FavouriteTutorController::class, 'addToFavourite']);
+    Route::delete('favourites/{studentId}/{tutorId}/remove', [FavouriteTutorController::class, 'removeFromFavourite']);
+});
+
+// Rutas administrativas de notificaciones push masivas (solo admin autenticado)
+Route::middleware(['auth:sanctum', 'role:admin'])->group(function () {
+    Route::post('notify-tutors', [NotificacionController::class, 'enviarATutores']);
+    Route::post('notify-all', [NotificacionController::class, 'enviarNotificacionGenerica']);
+    Route::post('notify-massive', [NotificacionController::class, 'enviarNotificacionMasiva']);
 });
 
 // Ruta para material de apoyo (attachments) 
@@ -176,23 +206,9 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::delete('attachments/{attachmentId}',               [AttachmentController::class, 'destroy']);
     Route::get('attachments/{attachmentId}/download',         [AttachmentController::class, 'download']);
 });
-// Ruta para cambiar el estado de una tutoría a "Cursando"
-Route::post('booking/change-to-cursando', [BookingStatusController::class, 'changeToCursando']);
-
-// Ruta para cambiar el estado de una tutoría a "Aceptado" con notificación intensa
-Route::post('booking/change-to-aceptado', [BookingStatusController::class, 'changeToAceptado']);
-
-// Ruta para obtener el tiempo disponible del tutor (pública)
+// Ruta para obtener el tiempo disponible del tutor (lectura pública)
 Route::get('tutor/{id}/available-slots', [\App\Http\Controllers\Api\SubjectSlotController::class, 'getTutorAvailableSlots']);
 Route::post('tutor/{id}/slots-for-date', [\App\Http\Controllers\Api\SubjectSlotController::class, 'getStlotTutorForDate']);
-
-// Ruta para crear slots de disponibilidad (pública)
-Route::post('tutor/slots', [\App\Http\Controllers\Api\SubjectSlotController::class, 'createUserSubjectSlot']);
-
-// Ruta para eliminar slots de disponibilidad (pública)
-Route::delete('tutor/slots', [\App\Http\Controllers\Api\SubjectSlotController::class, 'deleteUserSubjectSlot']);
-// Ruta para obtener las tutorías del usuario autenticado (pública temporalmente)
-Route::get('user/bookings', [\App\Http\Controllers\Api\BookingController::class, 'getUpComingBooking']);
 
 Route::get('country-states',                                    [TutorController::class,'getStates']);
 // Route::get('subject-groups',                                   [BookingController::class,'getSubjectGroups']);
@@ -204,56 +220,28 @@ Route::get('team',                                              [TeamController:
 Route::get('all-subjects', [SubjectController::class, 'index']);
 Route::get('subjects-institution',                              [SubjectController::class, 'getSubjectsInstitution']);
 
-// Rutas para métodos de pago QR (sin autenticación)
+// Lectura pública de QR del tutor para flujo de pago (escritura protegida con auth:sanctum arriba)
 Route::get('qr-payout-methods/{user_id}',                      [QrPayoutController::class,'getQrPayoutMethods']);
-Route::post('qr-payout-methods',                                [QrPayoutController::class,'storeQrPayoutMethod']);
 Route::get('qr-payout-methods/{user_id}/{id}',                  [QrPayoutController::class,'getQrPayoutMethod']);
-Route::post('qr-payout-methods/{user_id}/update',              [QrPayoutController::class,'updateQrPayoutMethod']);
-Route::delete('qr-payout-methods/{user_id}',                   [QrPayoutController::class,'deleteQrPayoutMethod']);
 Route::get('verified-tutors-photos', [\App\Http\Controllers\Api\TutorController::class, 'getVerifiedTutorsPhotos']);
 Route::get('tutor/{id}/instant-slots', [\App\Http\Controllers\Api\TutorController::class, 'getInstantSlots']);
 
 Route::get('reviews', [ReviewController::class, 'index']);
 Route::get('reviews/received', [ReviewController::class, 'getReceivedReviews']);
 Route::get('reviews/given', [ReviewController::class, 'getUserReviews']);
-Route::post('reviews', [ReviewController::class, 'store']);
+Route::post('reviews', [ReviewController::class, 'store'])->middleware('auth:sanctum');
 Route::get('reviews/{id}', [ReviewController::class, 'show']);
-Route::put('reviews/{id}', [ReviewController::class, 'update']);
-Route::delete('reviews/{id}', [ReviewController::class, 'destroy']);
+Route::put('reviews/{id}', [ReviewController::class, 'update'])->middleware('auth:sanctum');
+Route::delete('reviews/{id}', [ReviewController::class, 'destroy'])->middleware('auth:sanctum');
 Route::get('reviews/stats/{userId}', [ReviewController::class, 'getStats']);
 
-// Ruta para obtener las tutorías de un usuario por su id (pública)
+// Ruta para obtener las tutorías de un usuario por su id
 Route::get('user/{id}/bookings', [\App\Http\Controllers\Api\BookingController::class, 'getUserBookingsById']);
 
-// Ruta para registrar una nueva tutoría (slot_booking)
-Route::post('slot-bookings', [\App\Http\Controllers\Api\BookingController::class, 'storeSlotBooking']);
-
-// Ruta para mandar un email para tutoria al instante
-// Route::post('/batches/start', [SubjectPickerController::class, 'start']);
-
-// Ruta para aceptar la tutoría al instante (desde mobil)
-Route::post('/tutor/waitlist/accept', [SubjectPickerController::class, 'acceptWaitlist']);
-
-// Ruta para mandar notificaciones a tutores (mobile)
-Route::post('notify-tutors', [NotificacionController::class, 'enviarATutores']);
-// Ruta para mandar notidficaciones genericas (Mobile)
-Route::post('notify-all', [NotificacionController::class, 'enviarNotificacionGenerica']);
-// Ruta para mandar notificaciones masivas(Mobile)
-Route::post('notify-massive', [NotificacionController::class, 'enviarNotificacionMasiva']);
-
-// Ruta para registrar un nuevo payment_slot_booking (renombrada para prueba)
-Route::post('test-payment-upload', [\App\Http\Controllers\Api\BookingController::class, 'storePaymentSlotBooking']);
-
-// Agregar la ruta fuera del grupo para que sea pública:
+// FCM token (soporta registro de invitado sin sesión + vinculación automática con Bearer Sanctum si está logueado)
 Route::post('update-fcm-token', [AuthController::class, 'updateFcmToken']);
 Route::post('detach-fcm-token', [AuthController::class, 'detachFcmToken']);
 Route::get('verify-email', [AuthController::class, 'verifyEmail']);
-
-// Ruta para cambiar disponibilidad de tutoría (solo para tutores)
-Route::post('tutor/availability', [AuthController::class, 'updateTutoringAvailability']);
-
-// Ruta para cambiar disponibilidad del tutor (available_for_tutoring)
-Route::put('user/{id}/tutoring-availability', [TutorController::class, 'updateTutoringAvailability']);
 
 // Ruta para obtener solo tutores disponibles (available_for_tutoring = 1)
 Route::get('available-tutors', [TutorController::class, 'getAvailableTutors']);
@@ -265,28 +253,11 @@ Route::get('stats', [HomeController::class, 'stats']);
 Route::get('tutor-for-subject/{subject_id}', [TutorController::class, 'getTutorForSubject']);
 
 Route::get('user/{id}/profile-image', [ProfileController::class, 'getProfileImage']);
-Route::post('user/{id}/profile-image', [ProfileController::class, 'updateProfileImage']);
-
-// Ruta para actualizar solo archivos del perfil del usuario
-Route::post('user/{id}/profile-files', [ProfileController::class, 'updateUserProfileFiles']);
-Route::delete('user/{id}/profile-video', [ProfileController::class, 'deleteProfileVideo']);
-
-// Ruta para actualizar datos del perfil del usuario
-Route::put('user/{id}/profile', [ProfileController::class, 'updateUserProfile']);
-
-// Ruta para actualizar el precio del perfil del usuario
-Route::post('user/{id}/profile-price', [ProfileController::class, 'updateProfilePrice']);
 
 Route::get('subject/{id}/name', [SubjectController::class, 'getSubjectName']);
 
-//Ruta para obtener los tutores favoritos del estudiante.
- Route::get('favourites/{userId}', [FavouriteTutorController::class, 'getFavouriteUsers']);
-
-//Ruta para añadir a un tutor a favoritos del estudiante.
- Route::post('favourites/{studentId}/{tutorId}/add', [FavouriteTutorController::class, 'addToFavourite']);
-
-//Ruta para eliminar a un tutor de favoritos del estudiante.
- Route::delete('favourites/{studentId}/{tutorId}/remove', [FavouriteTutorController::class, 'removeFromFavourite']);
+// Lectura de favoritos del estudiante (escritura protegida con auth:sanctum arriba)
+Route::get('favourites/{userId}', [FavouriteTutorController::class, 'getFavouriteUsers']);
 
 // ===== GOOGLE AUTHENTICATION ROUTES =====
 Route::prefix('auth/google')->group(function () {

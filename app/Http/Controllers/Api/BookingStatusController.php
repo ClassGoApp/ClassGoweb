@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Casts\BookingStatus;
 use App\Http\Controllers\Controller;
 use App\Models\SlotBooking;
 use App\Services\BookingNotificationService;
@@ -27,17 +28,28 @@ class BookingStatusController extends Controller
         try {
             // Buscar la tutoría
             $booking = SlotBooking::findOrFail($request->booking_id);
+
+            $authUser = $request->user();
+            if ($authUser &&
+                (int) $authUser->id !== (int) $booking->tutor_id &&
+                (int) $authUser->id !== (int) $booking->student_id &&
+                !$authUser->hasRole('admin')) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'No tienes permiso para actualizar esta tutoría',
+                ], 403);
+            }
             
             // Guardar el estado anterior para comparar
             $oldStatus = $booking->status;
             
             // Cambiar el estado a "Cursando" (ID: 6)
-            $booking->status = 'Cursando';
+            $booking->status = BookingStatus::IN_PROGRESS;
             $booking->save();
 
             // Usar el servicio centralizado para manejar notificaciones
-            $notificationService = new BookingNotificationService();
-            $notificationService->handleStatusChangeNotification($booking, $oldStatus, 'Cursando');
+            $notificationService = app(BookingNotificationService::class);
+            $notificationService->handleStatusChangeNotification($booking, (string) $oldStatus, BookingStatus::IN_PROGRESS);
 
             return response()->json([
                 'success' => true,
@@ -45,7 +57,7 @@ class BookingStatusController extends Controller
                 'data' => [
                     'booking_id' => $booking->id,
                     'status' => $booking->status,
-                    'status_id' => 6
+                    'status_id' => BookingStatus::IN_PROGRESS
                 ]
             ], 200);
 
@@ -79,17 +91,27 @@ class BookingStatusController extends Controller
         try {
             // Buscar la tutoría
             $booking = SlotBooking::findOrFail($request->booking_id);
+
+            $authUser = $request->user();
+            if ($authUser &&
+                (int) $authUser->id !== (int) $booking->tutor_id &&
+                !$authUser->hasRole('admin')) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Solo el tutor asignado o un administrador puede aceptar esta tutoría',
+                ], 403);
+            }
             
             // Guardar el estado anterior para comparar
             $oldStatus = $booking->status;
             
             // Cambiar el estado a "Aceptado" (ID: 1)
-            $booking->status = 'Aceptado';
+            $booking->status = BookingStatus::ACCEPTED;
             $booking->save();
 
             // Usar el servicio centralizado para manejar notificaciones
-            $notificationService = new BookingNotificationService();
-            $notificationService->handleStatusChangeNotification($booking, $oldStatus, 'Aceptado');
+            $notificationService = app(BookingNotificationService::class);
+            $notificationService->handleStatusChangeNotification($booking, (string) $oldStatus, BookingStatus::ACCEPTED);
 
             return response()->json([
                 'success' => true,
@@ -97,7 +119,7 @@ class BookingStatusController extends Controller
                 'data' => [
                     'booking_id' => $booking->id,
                     'status' => $booking->status,
-                    'status_id' => 1
+                    'status_id' => BookingStatus::ACCEPTED
                 ]
             ], 200);
 

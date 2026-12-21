@@ -2,11 +2,13 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Casts\BookingStatus;
 use App\Http\Controllers\Controller;
 use App\Mail\TutoriaInstanteAceptada;
 use App\Mail\TutorTutoriaNotificationMail;
 use App\Models\EmailBatch;
 use App\Models\EmailBatchItem;
+use App\Models\SlotPayment;
 use App\Models\User;
 
 
@@ -20,6 +22,7 @@ use Illuminate\Support\Str;
 use App\Models\FcmToken;
 use App\Models\SlotBooking;
 use App\Services\FcmService;
+use App\Services\InstantTutoringService;
 use App\Services\SlotBookingService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -297,18 +300,22 @@ class SubjectPickerController extends Controller
         $limit = max(1, min($limit, 50));
         $now = now();
 
-        // 0) Traer subject_id del batch (1 sola vez)
-        $batch = DB::table('email_batches')->where('id', $batchId)->first(['id', 'subject_id']);
+        // 0) Traer subject_id y batch_size del batch (1 sola vez)
+        $batch = DB::table('email_batches')->where('id', $batchId)->first(['id', 'subject_id', 'batch_size']);
         if (! $batch) {
             return response()->json(['ok' => false, 'message' => 'Batch no existe'], 404);
         }
 
+        $isDirectBatch = ((int) ($batch->batch_size ?? 0) === 1);
+        $batchMode = $isDirectBatch ? 'direct' : 'broadcast';
         $subjectId = (int) $batch->subject_id;
         $subjectName = DB::table('subjects')->where('id', $subjectId)->value('name') ?? 'Materia';
 
         // Datos comunes del email (1 sola vez)
         $gifUrl = asset('images/tutoria-instant.gif'); // ajusta si tu gif está en otro lugar
-        $description = "Tienes una solicitud de tutoría instantánea para {$subjectName}. Entra y espera a ser elegido.";
+        $description = $isDirectBatch
+            ? "Un estudiante te solicitó directamente para una tutoría de {$subjectName}. Entra a la sala para aceptar."
+            : "Tienes una solicitud de tutoría al instante para {$subjectName}. Entra y espera a ser elegido.";
         $buttonText = 'Entrar a sala de espera';
 
         // 1) Tomar N items pending y marcarlos sending (lock)
@@ -366,43 +373,32 @@ class SubjectPickerController extends Controller
                     throw new \Exception('user_email_missing');
                 }
                 
-                // Obtener TODOS los tokens FCM activos del usuario
-                $tokens = DB::table('fcm_tokens')
-                    ->where('user_id', $it->user_id)
-                    ->whereNotNull('token')
-                    ->where('token', '!=', '')
-                    ->pluck('token')
-                    ->unique()
-                    ->toArray();
-
-                if (!empty($tokens)) {
-                    $fcmService = new FcmService();
-                    $results = $fcmService->sendNotificationToTokens(
-                        $tokens,
-                        'Solicitud de tutoría instantánea',
-                        "Tienes una solicitud de tutoría instantánea para {$subjectName}. Entra y espera a ser elegido.",
+                // Enviar notificación push FCM centralizada (limpia tokens inválidos automáticamente)
+                try {
+                    app(FcmService::class)->sendToUser(
+                        (int) $it->user_id,
+                        $isDirectBatch ? 'Solicitud de tutoría directa' : 'Solicitud de tutoría al instante',
+                        $description,
                         [
                             'type' => 'tutoria_instant',
                             'screen' => 'solicitud_tutor',
+                            'mode' => $batchMode,
                             'data_tutor' => json_encode([
                                 'id' => $user->id,
                                 'nombre' => trim(($user->first_name ?? '').' '.($user->last_name ?? '')),
                                 'materia' => $subjectName,
                                 'batch_id' => $batchId,
+                                'mode' => $batchMode,
                                 'accept_token' => $it->accept_token,
                             ]),
                         ]
                     );
-
-                    foreach ($results as $result) {
-                        if (!$result['success'] && $result['remove_token']) {
-                            FcmToken::where('token', $result['token'])->delete();
-                            Log::warning('sendBatchEmails: Token FCM inválido eliminado', [
-                                'user_id' => $user->id,
-                                'token_preview' => substr($result['token'], 0, 20) . '...',
-                            ]);
-                        }
-                    }
+                } catch (\Throwable $fcmErr) {
+                    Log::warning('sendBatchEmails: error FCM (continuando con email)', [
+                        'user_id' => $user->id,
+                        'batch_id' => $batchId,
+                        'error' => $fcmErr->getMessage(),
+                    ]);
                 }
 
                 $tutorName = trim(($user->first_name ?? '').' '.($user->last_name ?? ''));
@@ -488,13 +484,10 @@ class SubjectPickerController extends Controller
             ], 403);
         }
 
-        // 0.b) Validar que el estudiante no tenga ya una tutoría activa en curso
-        $ongoingStudentClass = DB::table('slot_bookings')
-            ->where('student_id', $studentId)
-            ->where('status', 1)
-            ->where('start_time', '<=', now()->addMinutes(2)->toDateTimeString())
-            ->where('end_time', '>', now()->toDateTimeString())
-            ->first();
+        $instantService = app(InstantTutoringService::class);
+
+        // 0.b) Regla D1: Validar que el estudiante no tenga ya una tutoría activa (1/6 o 2 vigente; nunca 3/4/5)
+        $ongoingStudentClass = $instantService->findOngoingStudentClass($studentId);
 
         if ($ongoingStudentClass) {
             $tutorProfile = DB::table('profiles')->where('user_id', (int) $ongoingStudentClass->tutor_id)->first(['first_name', 'last_name']);
@@ -504,6 +497,7 @@ class SubjectPickerController extends Controller
             return response()->json([
                 'success' => false,
                 'has_ongoing_class' => true,
+                'busy_until' => $endTime->format('H:i'),
                 'message' => "Ya tienes una tutoría activa en curso con {$tutorName} hasta las {$endTime->format('H:i')}.",
                 'meeting_link' => $ongoingStudentClass->meeting_link,
                 'booking_id' => $ongoingStudentClass->id,
@@ -511,7 +505,9 @@ class SubjectPickerController extends Controller
             ], 409);
         }
 
-        return DB::transaction(function () use ($subjectId, $tutorId, $studentId, $timeoutMinutes) {
+        $directBatchIdToDispatch = null;
+
+        $response = DB::transaction(function () use ($subjectId, $tutorId, $studentId, $timeoutMinutes, $instantService, &$directBatchIdToDispatch) {
 
             // ✅ 0) Si ya hay batch activo NO expirado, devolverlo (NO crear otro)
             // For direct tutor requests, still check if student has active batch to avoid duplicates
@@ -582,130 +578,31 @@ class SubjectPickerController extends Controller
                 ]);
             }
 
-            // Si es solicitud directa a un tutor específico
-            if ($tutorId) {
-                // Validar que el tutor existe, tenga rol tutor y términos aceptados
-                $tutor = DB::table('users as u')
-                    ->join('model_has_roles as mhr', function ($join) {
-                        $join->on('u.id', '=', 'mhr.model_id')
-                            ->where('mhr.model_type', '=', User::class);
-                    })
-                    ->join('roles as r', 'r.id', '=', 'mhr.role_id')
-                    ->where('u.id', $tutorId)
-                    ->where('r.name', 'tutor')
-                    ->whereNotNull('u.terms_accepted_at')
-                    ->first(['u.id', 'u.email']);
+            // Regla D4: Separación explícita Directa (1 tutor) vs Broadcast (todos los tutores de la materia)
+            $candidates = $instantService->resolveCandidateTutorIds(
+                $subjectId,
+                $tutorId ? (int) $tutorId : null,
+                fn (int $sid) => $this->getTutorsAvailableNow($sid)
+            );
 
-                if (! $tutor) {
-                    return response()->json([
-                        'success' => false,
-                        'message' => 'Tutor no válido o no cumple con los requisitos.',
-                    ], 422);
-                }
-
-                // Validar que el tutor tenga esa materia
-                $hasSubject = DB::table('user_subject')
-                    ->where('user_id', $tutorId)
-                    ->where('subject_id', $subjectId)
-                    ->exists();
-
-                if (! $hasSubject) {
-                    return response()->json([
-                        'success' => false,
-                        'message' => 'El tutor no tiene asignada esta materia.',
-                    ], 422);
-                }
-
-                // Validar que el tutor no esté ocupado ahora (solo reservas activas o reservas en pago dentro de los 5 min de TTL)
-                $freshCutoff = now()->subMinutes(5)->toDateTimeString();
-                $busyNow = DB::table('slot_bookings as sb')
-                    ->where('sb.tutor_id', $tutorId)
-                    ->where(function ($w) use ($freshCutoff) {
-                        $w->where('sb.status', 1)
-                            ->orWhere(function ($w2) use ($freshCutoff) {
-                                $w2->whereIn('sb.status', [2, 4])
-                                    ->where(function ($w3) use ($freshCutoff) {
-                                        $w3->where('sb.booked_at', '>', $freshCutoff)
-                                            ->orWhereExists(function ($sub) {
-                                                $sub->select(DB::raw(1))
-                                                    ->from('payment_slot_bookings as psb')
-                                                    ->whereColumn('psb.slot_booking_id', 'sb.id');
-                                            });
-                                    });
-                            });
-                    })
-                    ->where('sb.start_time', '<=', now()->addMinutes(5)->toDateTimeString())
-                    ->where('sb.end_time', '>', now()->toDateTimeString())
-                    ->exists();
-
-                if ($busyNow) {
-                    return response()->json([
-                        'success' => false,
-                        'message' => 'Este tutor no está disponible ahora para una tutoría al instante.',
-                    ], 409);
-                }
-
-                // ✅ Crear batch directo
-                $batch = EmailBatch::create([
-                    'subject_id' => $subjectId,
-                    'created_by' => $studentId,
-                    'target_tutor_id' => $tutorId,
-                    'status' => 'running',
-                    'last_tutor_id' => 0,
-                    'sent_count' => 0,
-                    'batch_size' => 1,
-                    'last_error' => null,
-                    'expires_at' => now()->addMinutes($timeoutMinutes),
-                ]);
-
-                session([
-                    'active_batch_id' => $batch->id,
-                    'active_subject_id' => $subjectId,
-                ]);
-
-                $now = now();
-                EmailBatchItem::insert([
-                    [
-                        'batch_id' => $batch->id,
-                        'user_id' => $tutorId,
-                        'position' => 1,
-                        'status' => 'pending',
-                        'sent_at' => null,
-                        'last_error' => null,
-                        'accept_token' => Str::random(64),
-                        'accepted_at' => null,
-                        'chosen_at' => null,
-                        'created_at' => $now,
-                        'updated_at' => $now,
-                    ],
-                ]);
-
-                // Enviar notificación inmediatamente al tutor
-                try {
-                    $this->sendBatchEmails(new Request(['batch_id' => $batch->id, 'limit' => 1]));
-                } catch (\Throwable $e) {
-                    \Log::warning('start: direct batch email send failed: '.$e->getMessage());
-                }
-
+            if (! $candidates['ok']) {
                 return response()->json([
-                    'success' => true,
-                    'already_active' => false,
-                    'direct' => true,
-                    'batch_id' => $batch->id,
-                    'subject_id' => $subjectId,
-                    'target_tutor_id' => $tutorId,
-                    'expires_at' => optional($batch->expires_at)->toDateTimeString(),
-                ]);
+                    'success' => false,
+                    'code' => $candidates['code'],
+                    'message' => $candidates['message'],
+                ], $candidates['http_status']);
             }
 
-            // ✅ 1) Crear batch broadcast (flujo original)
+            $isDirectMode = $candidates['mode'] === InstantTutoringService::MODE_DIRECT;
+
             $batch = EmailBatch::create([
                 'subject_id' => $subjectId,
                 'created_by' => $studentId,
+                'target_tutor_id' => $isDirectMode ? (int) $tutorId : null,
                 'status' => 'running',
                 'last_tutor_id' => 0,
                 'sent_count' => 0,
-                'batch_size' => 30,
+                'batch_size' => $candidates['batch_size'],
                 'last_error' => null,
                 'expires_at' => now()->addMinutes($timeoutMinutes),
             ]);
@@ -715,25 +612,11 @@ class SubjectPickerController extends Controller
                 'active_subject_id' => $subjectId,
             ]);
 
-            $availableNow = $this->getTutorsAvailableNow($subjectId);
-
-            $seen = [];
-            $queue = [];
-
-            foreach ($availableNow as $t) {
-                $uid = (int) $t->user_id;
-                if ($uid > 0 && ! isset($seen[$uid])) {
-                    $seen[$uid] = true;
-                    $queue[] = $uid;
-                }
-
-            }
-
             $items = [];
             $pos = 1;
             $now = now();
 
-            foreach ($queue as $uid) {
+            foreach ($candidates['tutor_ids'] as $uid) {
                 $items[] = [
                     'batch_id' => $batch->id,
                     'user_id' => $uid,
@@ -741,12 +624,9 @@ class SubjectPickerController extends Controller
                     'status' => 'pending',
                     'sent_at' => null,
                     'last_error' => null,
-
-                    // ✅ tu columna real
-                    'accept_token' => Str::random(64), // 64 cabe perfecto en varchar(80)
+                    'accept_token' => Str::random(64),
                     'accepted_at' => null,
                     'chosen_at' => null,
-
                     'created_at' => $now,
                     'updated_at' => $now,
                 ];
@@ -754,6 +634,10 @@ class SubjectPickerController extends Controller
 
             if (! empty($items)) {
                 EmailBatchItem::insert($items);
+                if ($isDirectMode) {
+                    // Se despachará FUERA de la transacción para no retener locks ni disparar antes del commit
+                    $directBatchIdToDispatch = (int) $batch->id;
+                }
             } else {
                 $batch->update([
                     'status' => 'done',
@@ -761,16 +645,33 @@ class SubjectPickerController extends Controller
                 ]);
             }
 
-            return response()->json([
+            $payload = [
                 'success' => true,
                 'already_active' => false,
+                'mode' => $candidates['mode'],
                 'batch_id' => $batch->id,
                 'subject_id' => $subjectId,
-                // 'queued' => count($items),
-                // 'queued' => 0, // por ahora no pre-cargamos la cola (optimización futura)
                 'expires_at' => optional($batch->expires_at)->toDateTimeString(),
-            ]);
+            ];
+
+            if ($isDirectMode) {
+                $payload['direct'] = true;
+                $payload['target_tutor_id'] = (int) $tutorId;
+            }
+
+            return response()->json($payload);
         });
+
+        // Despacho inmediato para modo directo fuera de DB::transaction()
+        if ($directBatchIdToDispatch !== null) {
+            try {
+                $this->sendBatchEmails(new Request(['batch_id' => $directBatchIdToDispatch, 'limit' => 1]));
+            } catch (\Throwable $e) {
+                Log::warning('start: direct batch email/FCM send failed: '.$e->getMessage());
+            }
+        }
+
+        return $response;
     }
 
     public function cancelBatch(Request $request, EmailBatch $batch)
@@ -806,9 +707,9 @@ class SubjectPickerController extends Controller
             if (! $hasReceipt) {
                 DB::table('slot_bookings')
                     ->where('id', (int) $batch->booking_id)
-                    ->whereIn('status', [2, 4])
+                    ->where('status', BookingStatus::PENDING)
                     ->update([
-                        'status' => 3,
+                        'status' => BookingStatus::NOT_COMPLETED,
                         'meeting_link' => null,
                     ]);
             }
@@ -1562,28 +1463,11 @@ class SubjectPickerController extends Controller
         //     ->whereRaw('s.start_time <= CURTIME()')
         //     ->whereRaw('s.end_time > CURTIME()');
 
-        // ✅ Ocupado AHORA según bookings (slot_bookings)
-        // (en curso o reservado/pending de pago dentro de los 5 min de TTL)
-        $freshCutoff = now()->subMinutes(5)->toDateTimeString();
+        // ✅ Ocupado AHORA según bookings (Regla D1: 1, 6 o 2 vigente; nunca 3 ni 4)
         $busyNowSub = DB::table('slot_bookings as sb')
             ->select(DB::raw(1))
-            ->whereColumn('sb.tutor_id', 'us.user_id')
-            ->where(function ($w) use ($freshCutoff) {
-                $w->where('sb.status', 1)
-                    ->orWhere(function ($w2) use ($freshCutoff) {
-                        $w2->whereIn('sb.status', [2, 4])
-                            ->where(function ($w3) use ($freshCutoff) {
-                                $w3->where('sb.booked_at', '>', $freshCutoff)
-                                    ->orWhereExists(function ($sub) {
-                                        $sub->select(DB::raw(1))
-                                            ->from('payment_slot_bookings as psb')
-                                            ->whereColumn('psb.slot_booking_id', 'sb.id');
-                                    });
-                            });
-                    });
-            })
-            ->where('sb.start_time', '<=', now()->addMinutes(5)->toDateTimeString())
-            ->where('sb.end_time', '>', now()->toDateTimeString());
+            ->whereColumn('sb.tutor_id', 'us.user_id');
+        app(InstantTutoringService::class)->applyBusyNowCondition($busyNowSub, 'sb');
 
         if ($mustBeAvailableNow) {
             // ✅ SOLO: NO ocupado (ya no importa si tiene slot ahora)
@@ -1626,7 +1510,9 @@ class SubjectPickerController extends Controller
         $itemId = (int) $data['item_id'];
         $channel = $this->detectRequestChannel($request);
 
-        return DB::transaction(function () use ($batch, $itemId, $channel) {
+        $postCommitNotify = null;
+
+        $response = DB::transaction(function () use ($batch, $itemId, $channel, &$postCommitNotify) {
 
             $batchRow = DB::table('email_batches')
                 ->where('id', (int) $batch->id)
@@ -1672,17 +1558,27 @@ class SubjectPickerController extends Controller
             $start = now()->addMinutes(5)->startOfMinute();
             $end = (clone $start)->addMinutes(20);
 
-            // 🔒 Anti-solapamiento
-            $conflict = DB::table('slot_bookings')
-                ->where('tutor_id', $tutorId)
-                ->whereIn('status', [1, 2, 4]) // Active/Rescheduled/Reserved
-                ->where('start_time', '<', $end)
-                ->where('end_time', '>', $start)
-                ->lockForUpdate()
-                ->exists();
+            // 🔒 Anti-solapamiento canónico (Regla D1: estudiante + tutor en BUSY_STATUSES [1, 2, 6]; nunca 3/4/5)
+            $conflict = SlotBookingService::findScheduleConflict(
+                $tutorId,
+                $studentId,
+                $start,
+                $end,
+                null,
+                true
+            );
 
-            if ($conflict) {
-                return response()->json(['message' => 'Tutor ya reservado por otro estudiante. Elige otro.'], 409);
+            if ($conflict !== null) {
+                return response()->json([
+                    'success' => false,
+                    'code' => $conflict['party'] === 'student' ? 'student_schedule_conflict' : 'tutor_schedule_conflict',
+                    'party' => $conflict['party'],
+                    'busy_until' => $conflict['busy_until'],
+                    'booking_id' => $conflict['booking_id'],
+                    'message' => $conflict['party'] === 'student'
+                        ? $conflict['message']
+                        : 'Tutor ya reservado por otro estudiante. Elige otro.',
+                ], 409);
             }
 
             $fee = (float) DB::table('profiles')->where('user_id', $tutorId)->value('price');
@@ -1702,7 +1598,7 @@ class SubjectPickerController extends Controller
                 'session_fee' => $fee,
                 'booked_at' => now()->toDateTimeString(),
                 'meeting_link' => null,
-                'status' => 2, // Reserved / Pendiente de pago
+                'status' => BookingStatus::PENDING, // Pendiente de pago (2)
                 'meta_data' => json_encode([
                     'channel' => $channel,
                     'source' => 'email_batch',
@@ -1710,8 +1606,6 @@ class SubjectPickerController extends Controller
                     'item_id' => (int) $item->id,
                     'ttlMinutes' => $ttlMinutes,
                 ]),
-                // 'created_at' => now(),
-                // 'updated_at' => now(),
             ]);
 
             // ✅ OJO: email_batch_items enum NO tiene "reserved" => usamos chosen
@@ -1741,105 +1635,33 @@ class SubjectPickerController extends Controller
                 'updated_at' => now(),
             ]);
 
-            // ====================================================================
-            // 🔔 INICIO LÓGICA DE NOTIFICACIONES
-            // ====================================================================
-            
-            // 1. Obtener nombre de la materia (asumiendo que tienes una tabla subjects)
             $subjectName = DB::table('subjects')->where('id', $batchRow->subject_id)->value('name') ?? 'la materia solicitada';
-
-            // 2. Notificar al tutor ELEGIDO usando todos sus tokens activos
-            $chosenTutorTokens = DB::table('fcm_tokens')
-                ->where('user_id', $tutorId)
-                ->whereNotNull('token')
-                ->where('token', '!=', '')
-                ->pluck('token')
-                ->unique()
-                ->toArray();
-
             $chosenTutorInfo = DB::table('users as u')
                 ->leftJoin('profiles as p', 'p.user_id', '=', 'u.id')
                 ->where('u.id', $tutorId)
                 ->first(['u.id', 'p.first_name', 'p.last_name']);
+            $rejectedTutorIds = DB::table('email_batch_items')
+                ->where('batch_id', (int) $batchRow->id)
+                ->where('id', '!=', (int) $item->id)
+                ->where('status', 'expired')
+                ->pluck('user_id')
+                ->unique()
+                ->values()
+                ->all();
 
-            if (!empty($chosenTutorTokens)) {
-                $nombreTutor = trim(($chosenTutorInfo->first_name ?? '') . ' ' . ($chosenTutorInfo->last_name ?? ''));
-                
-                $fcmService = new FcmService();
-                $results = $fcmService->sendNotificationToTokens(
-                    $chosenTutorTokens,
-                    '¡Felicidades, fuiste elegido!',
-                    "El estudiante te ha seleccionado para la tutoría de {$subjectName}. ¡Entra a la sala ahora!",
-                    [
-                        'type' => 'tutoria_elegida',
-                        'screen' => 'tutor_aceptado',
-                        'data_tutor' => json_encode([
-                            'id' => $chosenTutorInfo->id,
-                            'nombre' => $nombreTutor,
-                            'materia' => $subjectName,
-                            'batch_id' => $batchRow->id,
-                            'booking_id' => $bookingId,
-                        ]),
-                    ]
-                );
-
-                foreach ($results as $result) {
-                    if (!$result['success'] && $result['remove_token']) {
-                        FcmToken::where('token', $result['token'])->delete();
-                        Log::warning('reserveTutor: Token FCM inválido eliminado (elegido)', [
-                            'user_id' => $chosenTutorInfo->id,
-                            'token_preview' => substr($result['token'], 0, 20) . '...',
-                        ]);
-                    }
-                }
-            }
-
-            // 3. Notificar a los tutores RECHAZADOS / NO ELEGIDOS
-            // Obtenemos directamente los tokens de los items que acabamos de marcar como "expired"
-            $rejectedTokens = DB::table('email_batch_items as ebi')
-                ->join('users as u', 'u.id', '=', 'ebi.user_id')
-                ->leftJoin('fcm_tokens', 'fcm_tokens.user_id', '=', 'u.id')
-                ->where('ebi.batch_id', $batchRow->id)
-                ->where('ebi.id', '!=', $item->id)
-                ->where('ebi.status', 'expired')
-                ->whereNotNull('fcm_tokens.token')
-                ->pluck('fcm_tokens.token')
-                ->toArray();
-
-            // Si hay tokens rechazados, enviamos a todos
-            if (!empty($rejectedTokens)) {
-                $fcmService = new FcmService();
-                $results = $fcmService->sendNotificationToTokens(
-                    $rejectedTokens,
-                    'Tutoría asignada a otro tutor',
-                    "El estudiante ha elegido a otro tutor en esta ocasión. ¡Gracias por tu tiempo y sigue atento!",
-                    [
-                        'type' => 'tutoria_no_elegida',
-                        'screen' => 'tutor_rechazado',
-                        'data_tutor' => json_encode([
-                            'batch_id' => $batchRow->id,
-                            'materia' => $subjectName,
-                        ]),
-                    ]
-                );
-
-                foreach ($results as $result) {
-                    if (!$result['success'] && $result['remove_token']) {
-                        FcmToken::where('token', $result['token'])->delete();
-                        Log::warning('reserveTutor: Token FCM inválido eliminado (rechazado)', [
-                            'token_preview' => substr($result['token'], 0, 20) . '...',
-                        ]);
-                    }
-                }
-            }
-            // ====================================================================
-            // 🔔 FIN LÓGICA DE NOTIFICACIONES
-            // ====================================================================
+            $postCommitNotify = [
+                'batch_id' => (int) $batchRow->id,
+                'booking_id' => (int) $bookingId,
+                'tutor_id' => $tutorId,
+                'tutor_name' => trim(($chosenTutorInfo->first_name ?? '') . ' ' . ($chosenTutorInfo->last_name ?? '')),
+                'subject_name' => $subjectName,
+                'rejected_tutor_ids' => $rejectedTutorIds,
+            ];
 
             return response()->json([
                 'success' => true,
                 'booking_id' => $bookingId,
-                'booking_status' => 4,
+                'booking_status' => BookingStatus::PENDING,
                 'start_time' => $start->toDateTimeString(),
                 'end_time' => $end->toDateTimeString(),
                 'session_fee' => $fee,
@@ -1847,6 +1669,64 @@ class SubjectPickerController extends Controller
                 'expiresAt' => now()->addMinutes($ttlMinutes)->toDateTimeString(),
             ]);
         });
+
+        // 🔔 Enviar notificaciones FCM FUERA de DB::transaction()
+        if ($postCommitNotify !== null) {
+            try {
+                $fcmService = app(FcmService::class);
+                $fcmService->sendToUser(
+                    $postCommitNotify['tutor_id'],
+                    '¡Felicidades, fuiste elegido!',
+                    "El estudiante te ha seleccionado para la tutoría de {$postCommitNotify['subject_name']}. ¡Entra a la sala ahora!",
+                    [
+                        'type' => 'tutoria_elegida',
+                        'screen' => 'tutor_aceptado',
+                        'data_tutor' => json_encode([
+                            'id' => $postCommitNotify['tutor_id'],
+                            'nombre' => $postCommitNotify['tutor_name'],
+                            'materia' => $postCommitNotify['subject_name'],
+                            'batch_id' => $postCommitNotify['batch_id'],
+                            'booking_id' => $postCommitNotify['booking_id'],
+                        ]),
+                    ]
+                );
+
+                if (!empty($postCommitNotify['rejected_tutor_ids'])) {
+                    $rejectedTokens = DB::table('fcm_tokens')
+                        ->whereIn('user_id', $postCommitNotify['rejected_tutor_ids'])
+                        ->whereNotNull('token')
+                        ->where('token', '!=', '')
+                        ->pluck('token')
+                        ->unique()
+                        ->values()
+                        ->all();
+
+                    if (!empty($rejectedTokens)) {
+                        $fcmService->sendNotificationToTokens(
+                            $rejectedTokens,
+                            'Tutoría asignada a otro tutor',
+                            'El estudiante ha elegido a otro tutor en esta ocasión. ¡Gracias por tu tiempo y sigue atento!',
+                            [
+                                'type' => 'tutoria_no_elegida',
+                                'screen' => 'tutor_rechazado',
+                                'data_tutor' => json_encode([
+                                    'batch_id' => $postCommitNotify['batch_id'],
+                                    'materia' => $postCommitNotify['subject_name'],
+                                ]),
+                            ]
+                        );
+                    }
+                }
+            } catch (\Throwable $fcmErr) {
+                Log::warning('reserveTutor: fallo al despachar FCM post-commit', [
+                    'batch_id' => $postCommitNotify['batch_id'],
+                    'booking_id' => $postCommitNotify['booking_id'],
+                    'error' => $fcmErr->getMessage(),
+                ]);
+            }
+        }
+
+        return $response;
     }
 
     /**
@@ -2134,7 +2014,7 @@ class SubjectPickerController extends Controller
                     'payment_date' => now()->toDateString(),
                     'payment_method' => 'transfer',
                     'amount' => (float) ($booking->session_fee ?? 0),
-                    'status' => 2, // Pendiente
+                    'status' => SlotPayment::STATUS_PENDIENTE,
                     'message' => 'Pago pendiente de verificación',
                     'receipt_pdf' => $imageUrl,
                     'created_at' => now(),
@@ -2172,7 +2052,7 @@ class SubjectPickerController extends Controller
             return response()->json([
                 'ok' => true,
                 'booking_id' => $bookingId,
-                'booking_status' => 4, // reserved
+                'booking_status' => (int) $booking->status,
                 'image_url' => $imageUrl,
                 'public_url' => '/storage/'.$imageUrl,
                 'message' => 'Comprobante subido. Espera aprobación del tutor.',
@@ -2421,14 +2301,23 @@ class SubjectPickerController extends Controller
                 return response()->json(['ok' => false, 'message' => 'Token mismatch'], 403);
             }
 
-            // ✅ Si el booking ya fue activado al subir el comprobante, responder idempotente con el meeting_link
-            if ((int) $booking->status === 1) {
+            // ✅ Si el booking ya fue activado al subir el comprobante, responder idempotente con el meeting_link real
+            if ((int) $booking->status === BookingStatus::ACCEPTED) {
+                $existingLink = $booking->meeting_link;
+                if (empty($existingLink)) {
+                    $bookingModel = SlotBooking::find($bookingId);
+                    $existingLink = $bookingModel ? app(SlotBookingService::class)->generarlink($bookingModel) : null;
+                    if (!empty($existingLink)) {
+                        DB::table('slot_bookings')->where('id', $bookingId)->update(['meeting_link' => $existingLink]);
+                    }
+                }
+
                 return response()->json([
                     'ok' => true,
                     'ui_state' => 'accepted',
                     'booking_id' => $bookingId,
-                    'booking_status' => 1,
-                    'meeting_link' => $booking->meeting_link ?: env('MEET_GENERIC_LINK', 'https://meet.google.com/upy-mxim-nrm'),
+                    'booking_status' => BookingStatus::ACCEPTED,
+                    'meeting_link' => $existingLink,
                 ]);
             }
 
@@ -2473,28 +2362,22 @@ class SubjectPickerController extends Controller
                 return response()->json(['ok' => false, 'message' => 'No receipt uploaded'], 409);
             }
 
-            // generar link
-            $tutorias = DB::table('slot_bookings')->where('id', (int) $bookingId)->first();
-            $meetingLink = $tutorias->meeting_link;
+            // generar link único si aún no existe (Regla D3: nunca sala fija compartida)
+            $bookingModel = SlotBooking::find($bookingId);
+            $meetingLink = $bookingModel?->meeting_link;
+            if (empty($meetingLink) && $bookingModel) {
+                $meetingLink = app(SlotBookingService::class)->generarlink($bookingModel);
+            }
 
             // activar booking
             DB::table('slot_bookings')->where('id', (int) $bookingId)->update([
-                'status' => 1, // aceptado
-                // 'meeting_link' => $meetingLink,
-                // 'updated_at' => now(),
+                'status' => BookingStatus::ACCEPTED,
+                'meeting_link' => $meetingLink,
             ]);
-            DB::table('slot_payments')
-                ->where('slot_booking_id', $bookingId)
-                ->update([
-                    'status' => 2, // Pagado
-                    'message' => 'Pago verificado por el tutor',
-                    // 'updated_at' => now(),
-                ]);
 
-            // pagos
             DB::table('slot_payments')->where('slot_booking_id', $bookingId)->update([
-                'status' => 2, // pagado/verificado
-                'message' => 'Pago verificado por el tutor',
+                'status' => SlotPayment::STATUS_PENDIENTE,
+                'message' => 'Pago confirmado en tutoría al instante - pendiente de auditoría admin',
                 'updated_at' => now(),
             ]);
 
@@ -2503,18 +2386,15 @@ class SubjectPickerController extends Controller
                 ->where('id', (int) $batch->id)
                 ->update([
                     'status' => 'done',
-                    // 'last_error' => null,
-                    // 'updated_at' => now(),
+                    'updated_at' => now(),
                 ]);
 
-            // ////////////// despues reemplazar por link real de vista/email ////////////////
-            // Datos estudiante
+            // Datos estudiante y tutor para envío de enlace real
             $info = $this->bookingEmailData($bookingId);
 
             if ($info) {
                 $b = $info['booking'];
-                $emails = [$info['student_email'], $info['tutor_email']];
-                // Formatear las horas ANTES de pasarlas al Mailable
+                $emails = array_filter([$info['student_email'] ?? null, $info['tutor_email'] ?? null]);
                 $startTimeFormatted = \Carbon\Carbon::parse($b->start_time)->format('H:i');
                 $endTimeFormatted = \Carbon\Carbon::parse($b->end_time)->format('H:i');
 
@@ -2526,7 +2406,7 @@ class SubjectPickerController extends Controller
                         studentName: $info['student_name'] ?? '-',
                         startTime: $startTimeFormatted,
                         endTime: $endTimeFormatted,
-                        meetingLink: $b->meeting_link ?: env('MEET_GENERIC_LINK', 'https://meet.google.com/upy-mxim-nrm')
+                        meetingLink: (string) ($meetingLink ?? '')
                     ));
                 }
             }
@@ -2623,14 +2503,23 @@ class SubjectPickerController extends Controller
                 return response()->json(['ok' => false, 'message' => 'Token mismatch'], 403);
             }
 
-            // ✅ Si el booking ya fue activado al subir el comprobante, responder idempotente con el meeting_link
-            if ((int) $booking->status === 1) {
+            // ✅ Si el booking ya fue activado al subir el comprobante, responder idempotente con el meeting_link real
+            if ((int) $booking->status === BookingStatus::ACCEPTED) {
+                $existingLink = $booking->meeting_link;
+                if (empty($existingLink)) {
+                    $bookingModel = SlotBooking::find($bookingId);
+                    $existingLink = $bookingModel ? app(SlotBookingService::class)->generarlink($bookingModel) : null;
+                    if (!empty($existingLink)) {
+                        DB::table('slot_bookings')->where('id', $bookingId)->update(['meeting_link' => $existingLink]);
+                    }
+                }
+
                 return response()->json([
                     'ok' => true,
                     'ui_state' => 'accepted',
                     'booking_id' => $bookingId,
-                    'booking_status' => 1,
-                    'meeting_link' => $booking->meeting_link ?: env('MEET_GENERIC_LINK', 'https://meet.google.com/upy-mxim-nrm'),
+                    'booking_status' => BookingStatus::ACCEPTED,
+                    'meeting_link' => $existingLink,
                 ]);
             }
 
@@ -2745,7 +2634,9 @@ class SubjectPickerController extends Controller
 
         $ttlMinutes = 5;
 
-        return DB::transaction(function () use ($request, $studentId, $bookingId, $ttlMinutes) {
+        $postCommitPayload = null;
+
+        $response = DB::transaction(function () use ($request, $studentId, $bookingId, $ttlMinutes, &$postCommitPayload) {
 
             $b = DB::table('slot_bookings')
                 ->where('id', $bookingId)
@@ -2761,11 +2652,11 @@ class SubjectPickerController extends Controller
             }
 
             // ✅ Expirar en demanda si está pendiente(2) y ya pasaron 5 min
-            if ((int) $b->status === 2 && ! empty($b->booked_at)) {
+            if ((int) $b->status === BookingStatus::PENDING && ! empty($b->booked_at)) {
                 $bookedAt = \Carbon\Carbon::parse($b->booked_at);
                 if ($bookedAt->lte(now()->subMinutes($ttlMinutes))) {
                     DB::table('slot_bookings')->where('id', $bookingId)->update([
-                        'status' => 3, // no completado / expirado
+                        'status' => BookingStatus::NOT_COMPLETED,
                         'meeting_link' => null,
                     ]);
 
@@ -2780,13 +2671,13 @@ class SubjectPickerController extends Controller
                     return response()->json([
                         'ok' => false,
                         'message' => 'La reserva expiró (5 min). Vuelve a solicitar tutor.',
-                        'booking_status' => 3,
+                        'booking_status' => BookingStatus::NOT_COMPLETED,
                     ], 409);
                 }
             }
 
             // ✅ Solo permitir si está pendiente(2)
-            if ((int) $b->status !== 2) {
+            if ((int) $b->status !== BookingStatus::PENDING) {
                 return response()->json([
                     'ok' => false,
                     'message' => 'Estado inválido para subir comprobante',
@@ -2819,14 +2710,15 @@ class SubjectPickerController extends Controller
                 ]
             );
 
+            // Regla D2: dejar slot_payments en STATUS_PENDIENTE (1) para auditoría Admin mientras el booking activa inmediato
             DB::table('slot_payments')->updateOrInsert(
                 ['slot_booking_id' => $bookingId],
                 [
                     'payment_date' => now()->toDateString(),
                     'payment_method' => 'transfer',
                     'amount' => (float) ($b->session_fee ?? 0),
-                    'status' => 2, // Pagado / verificado
-                    'message' => 'Comprobante de tutoría al instante recibido',
+                    'status' => SlotPayment::STATUS_PENDIENTE,
+                    'message' => 'Comprobante de tutoría al instante recibido - pendiente de verificación admin',
                     'receipt_pdf' => $imageUrl,
                     'created_at' => now(),
                     'updated_at' => now(),
@@ -2840,16 +2732,15 @@ class SubjectPickerController extends Controller
                     ->lockForUpdate()
                     ->first();
 
-                $slotBookingService = app(SlotBookingService::class);
-
-                $meetingLink = $slotBookingService->generarlink($bookingModel) ?: 'http://meet.google.com/upy-mxim-nrm';
+                // Regla D3: generar Meet único (calendario tutor -> fallback corporativo único, NUNCA sala fija compartida)
+                $meetingLink = app(SlotBookingService::class)->generarlink($bookingModel);
             }
 
-            // ✅ Activar la tutoría (status = 1) y guardar el link de Meet
+            // ✅ Activar la tutoría (status = 1) y guardar el link de Meet único
             DB::table('slot_bookings')
                 ->where('id', $bookingId)
                 ->update([
-                    'status' => 1,
+                    'status' => BookingStatus::ACCEPTED,
                     'meeting_link' => $meetingLink,
                 ]);
 
@@ -2861,9 +2752,30 @@ class SubjectPickerController extends Controller
                     'updated_at' => now(),
                 ]);
 
-            // ✅ Enviar correo con el link de Google Meet a Estudiante y Tutor
+            $studentProfile = DB::table('profiles')->where('user_id', $studentId)->first(['first_name', 'last_name']);
+            $studentName = trim(($studentProfile->first_name ?? 'El estudiante').' '.($studentProfile->last_name ?? ''));
+
+            $postCommitPayload = [
+                'booking_id' => (int) $bookingId,
+                'tutor_id' => (int) $b->tutor_id,
+                'student_name' => $studentName,
+                'meeting_link' => $meetingLink,
+            ];
+
+            return response()->json([
+                'ok' => true,
+                'booking_id' => $bookingId,
+                'booking_status' => BookingStatus::ACCEPTED,
+                'message' => 'Comprobante recibido y tutoría activada.',
+                'receipt_url' => '/storage/'.ltrim($imageUrl, '/'),
+                'meeting_link' => $meetingLink,
+            ]);
+        });
+
+        // ✅ Enviar correo y notificación push FCM FUERA de DB::transaction()
+        if ($postCommitPayload !== null) {
             try {
-                $info = $this->bookingEmailData($bookingId);
+                $info = $this->bookingEmailData($postCommitPayload['booking_id']);
                 if ($info) {
                     $bInfo = $info['booking'];
                     $emails = array_filter([$info['student_email'] ?? null, $info['tutor_email'] ?? null]);
@@ -2872,13 +2784,13 @@ class SubjectPickerController extends Controller
 
                     foreach ($emails as $email) {
                         Mail::to($email)->queue(new TutoriaInstanteAceptada(
-                            bookingId: $bookingId,
+                            bookingId: $postCommitPayload['booking_id'],
                             subjectName: $info['subject_name'],
                             tutorName: $info['tutor_name'] ?? '-',
                             studentName: $info['student_name'] ?? '-',
                             startTime: $startTimeFormatted,
                             endTime: $endTimeFormatted,
-                            meetingLink: $meetingLink ?: env('MEET_GENERIC_LINK', 'https://meet.google.com/upy-mxim-nrm')
+                            meetingLink: (string) ($postCommitPayload['meeting_link'] ?? '')
                         ));
                     }
                 }
@@ -2886,63 +2798,27 @@ class SubjectPickerController extends Controller
                 Log::warning('studentUploadReceipt mail queue error: '.$mailErr->getMessage());
             }
 
-            // ====================================================================
-            // 🔔 INICIO LÓGICA DE NOTIFICACIONES (Notificar al Tutor)
-            // ====================================================================
-            
-            // 1. Buscamos todos los tokens del tutor y el nombre del estudiante
-            $tutorTokens = DB::table('fcm_tokens')
-                ->where('user_id', $b->tutor_id)
-                ->whereNotNull('token')
-                ->where('token', '!=', '')
-                ->pluck('token')
-                ->unique()
-                ->toArray();
-            $studentProfile = DB::table('profiles')->where('user_id', $studentId)->first(['first_name', 'last_name']);
-
-            $studentName = trim(($studentProfile->first_name ?? 'El estudiante').' '.($studentProfile->last_name ?? ''));
-
-            // 2. Si el tutor tiene tokens, enviamos la alerta a todos ellos
-            
-            if (!empty($tutorTokens)) {
-                $fcmService = new FcmService();
-                $results = $fcmService->sendNotificationToTokens(
-                    $tutorTokens,
+            try {
+                app(FcmService::class)->sendToUser(
+                    $postCommitPayload['tutor_id'],
                     '¡Tu estudiante te está esperando!',
-                    "{$studentName} acaba de entrar a la sala de Meet. ¡Únete a la clase ahora!",
+                    "{$postCommitPayload['student_name']} acaba de entrar a la sala de Meet. ¡Únete a la clase ahora!",
                     [
                         'type' => 'estudiante_unido_meet',
                         'screen' => 'tutoria_lista',
                         'data_tutor' => json_encode([
-                            'booking_id' => $b->id,
-                            'meeting_link' => $meetingLink,
-                            'student_name' => $studentName,
+                            'booking_id' => $postCommitPayload['booking_id'],
+                            'meeting_link' => $postCommitPayload['meeting_link'],
+                            'student_name' => $postCommitPayload['student_name'],
                         ]),
                     ]
                 );
-
-                foreach ($results as $result) {
-                    if (!$result['success'] && $result['remove_token']) {
-                        FcmToken::where('token', $result['token'])->delete();
-                        Log::warning('studentUploadReceipt: Token FCM inválido eliminado', [
-                            'token_preview' => substr($result['token'], 0, 20) . '...',
-                        ]);
-                    }
-                }
+            } catch (\Throwable $fcmErr) {
+                Log::warning('studentUploadReceipt FCM error: '.$fcmErr->getMessage());
             }
+        }
 
-            // ====================================================================
-            // 🔔 FIN LÓGICA DE NOTIFICACIONES
-            // ====================================================================
-
-            return response()->json([
-                'ok' => true,
-                'booking_id' => $bookingId,
-                'message' => 'Comprobante subido. Esperando aprobación del tutor.',
-                'receipt_url' => '/storage/'.ltrim($imageUrl, '/'),
-                'meeting_link' => $meetingLink,
-            ]);
-        });
+        return $response;
     }
 
     public function checkMeet($id)
@@ -3175,8 +3051,8 @@ class SubjectPickerController extends Controller
                 ], 409);
             }
 
-            // Meet genérico (se usa recién cuando tutor acepte; puedes dejar vacío si prefieres)
-            $meetLink = 'https://meet.google.com/upy-mxim-nrm';
+            // El enlace único de Meet se genera al confirmar el comprobante (Regla D3: nunca sala fija compartida)
+            $meetLink = null;
 
             // ✅ crear booking PENDIENTE (2)
             $bookingId = DB::table('slot_bookings')->insertGetId([
@@ -3271,16 +3147,23 @@ class SubjectPickerController extends Controller
             abort(403, 'Forbidden');
         }
 
-        // Solo permitir si ya está aceptado (Active=1)
-        if ((int) $b->status !== 1) {
+        // Permitir si ya está aceptado (1) o en curso (6)
+        if (! in_array((int) $b->status, BookingStatus::COMPLETABLE_STATUSES, true)) {
             abort(409, 'Aún no está confirmada la tutoría');
         }
 
-        $link = (string) ($b->meeting_link ?? '');
+        $link = trim((string) ($b->meeting_link ?? ''));
 
-        // Si no hay link, usa el genérico (o aborta si prefieres)
+        // Regla D3: si falta el enlace, generar uno único vía Core (nunca sala fija compartida)
         if ($link === '') {
-            $link = 'https://meet.google.com/upy-mxim-nrm';
+            $bookingModel = SlotBooking::find($bookingId);
+            $generated = $bookingModel ? app(SlotBookingService::class)->generarlink($bookingModel) : null;
+            if (!empty($generated)) {
+                DB::table('slot_bookings')->where('id', $bookingId)->update(['meeting_link' => $generated]);
+                $link = $generated;
+            } else {
+                abort(409, 'El enlace de la reunión aún no está disponible.');
+            }
         }
 
         return redirect()->away($link);

@@ -2,6 +2,7 @@
 
 namespace App\Livewire;
 
+use App\Casts\BookingStatus;
 use App\Models\PaymentSlotBooking;
 use App\Models\SlotBooking;
 use App\Models\User;
@@ -307,6 +308,16 @@ class Reserva extends Component
     {
         $slot = collect($this->availableTimeSlots)->firstWhere('time', $time);
 
+        if ($slot && !empty($slot['student_busy'])) {
+            $until = $slot['student_busy_until'] ?? '';
+            $msg = $until !== ''
+                ? "Ya tienes una tutoría ocupada hasta las {$until}. Elige otro horario."
+                : 'Ya tienes una tutoría reservada en este horario. Elige otro horario.';
+            session()->flash('error', $msg);
+
+            return;
+        }
+
         if ($slot && $slot['status'] === 'free') {
             // 1. Lógica para DESELECCIONAR (Toggle)
             if (in_array($time, $this->selectedTimes)) {
@@ -411,28 +422,24 @@ class Reserva extends Component
             $horaCarbon = Carbon::parse($hora);
             $endFormatted = $horaCarbon->copy()->addMinutes(20)->format('H:i');
 
-            // 1. Verificación de reserva activa del mismo estudiante
-            $existe = SlotBooking::where('student_id', $estudianteId)
-                ->where('start_time', '<=', $fechaVerificar)
-                ->where('end_time', '>', $fechaVerificar)
-                ->whereIn('status', [0, 1])
-                ->exists();
+            // 1. Verificación de reserva activa del mismo estudiante (Regla D1: solo BUSY_STATUSES [1, 2, 6])
+            $startBlock = Carbon::parse($fechaVerificar);
+            $endBlock = $startBlock->copy()->addMinutes(20);
+            $conflict = SlotBookingService::findScheduleConflict(
+                (int) $this->tutorId,
+                (int) $estudianteId,
+                $startBlock,
+                $endBlock
+            );
 
-            if ($existe) {
+            if ($conflict !== null && $conflict['party'] === 'student') {
                 $this->releaseLocks($lockedKeys);
-                session()->flash('error', "Ya tienes una reserva activa el día {$this->selectedDay} a las {$hora}.");
+                session()->flash('error', $conflict['message']);
 
                 return;
             }
 
-            // 2. Validar que el rango seleccionado siga libre en este preciso momento
-            $ocupado = SlotBooking::where('tutor_id', $this->tutorId)
-                ->where('start_time', '<=', $fechaVerificar)
-                ->where('end_time', '>', $fechaVerificar)
-                ->whereIn('status', [0, 1])
-                ->exists();
-
-            if ($ocupado) {
+            if ($conflict !== null && $conflict['party'] === 'tutor') {
                 $this->releaseLocks($lockedKeys);
                 session()->flash('error', "El horario de las {$hora} ya no está disponible o fue tomado por otro estudiante en este momento. Por favor, selecciona otro.");
                 $this->loadMonthData(); // Actualiza disponibilidad tras el error, como solicitado
@@ -593,17 +600,21 @@ class Reserva extends Component
             'count' => count($fechasParaReservar),
         ]);
 
-        // Validación final de disponibilidad real del rango elegido
+        // Validación final de disponibilidad real del rango elegido (tutor y estudiante, BUSY_STATUSES [1, 2, 6])
         foreach ($fechasParaReservar as $fechaStr) {
-            $ocupado = SlotBooking::where('tutor_id', $this->tutorId)
-                ->where('start_time', '<=', $fechaStr)
-                ->where('end_time', '>', $fechaStr)
-                ->whereIn('status', [0, 1])
-                ->exists();
+            $blockStart = Carbon::parse($fechaStr);
+            $blockEnd = $blockStart->copy()->addMinutes(20);
+            $conflict = SlotBookingService::findScheduleConflict(
+                (int) $this->tutorId,
+                (int) $estudianteId,
+                $blockStart,
+                $blockEnd
+            );
 
-            if ($ocupado) {
-                // Si alguien tomó el horario mientras estábamos en el modal
-                session()->flash('error', 'El rango seleccionado ya no está disponible, fue tomado por otro estudiante. Por favor reserva otro horario.');
+            if ($conflict !== null) {
+                session()->flash('error', $conflict['party'] === 'student'
+                    ? $conflict['message']
+                    : 'El rango seleccionado ya no está disponible, fue tomado por otro estudiante. Por favor reserva otro horario.');
                 $this->releaseCurrentLocks();
                 $this->loadMonthData(); // Actualizar disponibilidad después del error
                 $this->showModal = false; // Cerramos el modal para que pueda seleccionar nuevamente
@@ -812,8 +823,9 @@ class Reserva extends Component
         $monthStart = Carbon::create($year, $month, 1)->startOfMonth();
         $monthEnd = $monthStart->copy()->endOfMonth();
 
-        // Traer reservas que se crucen con el mes visible
+        // Traer solo reservas ocupantes (Aceptado=1, Pendiente=2, Cursando=6) que se crucen con el mes visible
         $reservasDelMes = SlotBooking::where('tutor_id', $this->tutorId)
+            ->whereIn('status', BookingStatus::BUSY_STATUSES)
             ->where(function ($query) use ($monthStart, $monthEnd) {
                 $query->whereBetween('start_time', [$monthStart, $monthEnd])
                     ->orWhereBetween('end_time', [$monthStart, $monthEnd])
@@ -823,6 +835,15 @@ class Reserva extends Component
                     });
             })
             ->get();
+
+        // Reservas activas del estudiante autenticado para bloqueo preventivo en UI (Regla D1)
+        $reservasEstudiante = (auth()->check() && (int) auth()->id() !== (int) $this->tutorId)
+            ? SlotBooking::where('student_id', (int) auth()->id())
+                ->whereIn('status', BookingStatus::BUSY_STATUSES)
+                ->where('start_time', '<=', $monthEnd)
+                ->where('end_time', '>=', $monthStart)
+                ->get(['start_time', 'end_time'])
+            : collect();
 
         foreach ($tiempolibre as $slot) {
             $slotDate = Carbon::parse($slot->date)->startOfDay();
@@ -863,10 +884,25 @@ class Reserva extends Component
                         }
                     }
 
+                    $studentBusyUntil = null;
+                    if (! $isBooked && $reservasEstudiante->isNotEmpty()) {
+                        $blockEnd = $currentTime->copy()->addMinutes(20);
+                        foreach ($reservasEstudiante as $stReserva) {
+                            $sStart = Carbon::parse($stReserva->start_time);
+                            $sEnd = Carbon::parse($stReserva->end_time);
+                            if ($currentTime->lt($sEnd) && $blockEnd->gt($sStart)) {
+                                $studentBusyUntil = $sEnd->format('H:i');
+                                break;
+                            }
+                        }
+                    }
+
                     $processedData[$day][] = [
                         'time' => $timeString,
                         'status' => $isBooked ? 'occupied' : 'free',
                         'slot_id' => $slot->id,
+                        'student_busy' => $studentBusyUntil !== null,
+                        'student_busy_until' => $studentBusyUntil,
                     ];
 
                     $currentTime->addMinutes(20);
@@ -884,6 +920,7 @@ class Reserva extends Component
     private function isTimeSlotBooked($tutorId, $dateTime)
     {
         return SlotBooking::where('tutor_id', $tutorId)
+            ->whereIn('status', BookingStatus::BUSY_STATUSES)
             ->where('start_time', '<=', $dateTime->format('Y-m-d H:i:s'))
             ->where('end_time', '>', $dateTime->format('Y-m-d H:i:s'))
             ->exists();

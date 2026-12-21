@@ -5,6 +5,16 @@
          colors="true"
 >
     <testsuites>
+        <testsuite name="ClassGo">
+            <file>tests/Unit/CoreModelsAndStatusesTest.php</file>
+            <file>tests/Unit/CoreServicesTest.php</file>
+            <file>tests/Unit/CriticalFixesTest.php</file>
+            <file>tests/Feature/ApiContractsAndSecurityTest.php</file>
+            <file>tests/Feature/CriticalIntegrationTest.php</file>
+            <file>tests/Feature/DirectTutorRequestsTest.php</file>
+            <file>tests/Feature/WebFrontendFlowsTest.php</file>
+            <file>tests/Feature/NosotrosPerformanceTest.php</file>
+        </testsuite>
         <testsuite name="Unit">
             <directory>tests/Unit</directory>
         </testsuite>
@@ -18,7 +28,8 @@
         </include>
     </source>
     <php>
-        <env name="APP_ENV" value="testing"/>
+        <server name="APP_ENV" value="testing" force="true"/>
+        <env name="APP_ENV" value="testing" force="true"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="BCRYPT_ROUNDS" value="4"/>
         <env name="CACHE_STORE" value="array"/>
