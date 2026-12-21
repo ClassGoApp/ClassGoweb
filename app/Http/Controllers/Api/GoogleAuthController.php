@@ -154,6 +154,11 @@ class GoogleAuthController extends Controller
 
         if (!$user) {
             // Buscar usuario existente por email
+            // Cuenta eliminada por el admin: no se recrea
+            if (User::onlyTrashed()->where('email', $socialUser->getEmail())->exists()) {
+                abort(403, 'Esta cuenta fue eliminada.');
+            }
+
             $existingUser = User::where('email', $socialUser->getEmail())->first();
 
             if ($existingUser) {
@@ -261,6 +266,15 @@ class GoogleAuthController extends Controller
                 ->first();
 
             if (!$user) {
+                // Cuenta eliminada por el admin: no se recrea
+                if (User::onlyTrashed()->where('email', $email)->exists()) {
+                    DB::rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Esta cuenta fue eliminada.'
+                    ], 403);
+                }
+
                 $existingUser = User::where('email', $email)->first();
 
                 if ($existingUser) {

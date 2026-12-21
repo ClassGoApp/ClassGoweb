@@ -46,6 +46,7 @@
                                                 <option value="">{{ __('All users') }}</option>
                                                 <option value="active" {{ $filterUser=='active' ? 'selected' : '' }}>{{ __('Active') }}</option>
                                                 <option value="inactive" {{ $filterUser=='inactive' ? 'selected' : '' }}>{{ __('Inactive') }}</option>
+                                                <option value="deleted" {{ $filterUser=='deleted' ? 'selected' : '' }}>Eliminados</option>
                                             </select>
                                         </div>
                                     </div>
@@ -177,6 +178,14 @@
                                     </div>
                                 </td>
                                 <td  data-label="{{__('general.actions')}}">
+                                    @if ($single->trashed())
+                                    <div class="am-custom-tooltip">
+                                        <span class="am-tooltip-text am-tooltip-textimp">
+                                            <span>Restaurar usuario</span>
+                                        </span>
+                                        <i @click="$wire.dispatch('showConfirm', { id : {{ $single->id }}, content: '¿Restaurar este usuario?', action : 'restore-user' })" class="icon-rotate-ccw"></i>
+                                    </div>
+                                    @else
                                     <div class="am-custom-tooltip">
                                         <span class="am-tooltip-text am-tooltip-textimp">
                                             <span>{{__('general.remove_user')}}</span>
@@ -197,6 +206,7 @@
                                         </span>
                                         <i @click="$wire.anonymizeProfile({{ $single->id }})" class="icon-user-x"></i>
                                     </div>
+                                    @endif
                                 </td>
                             </tr>
                             @endforeach

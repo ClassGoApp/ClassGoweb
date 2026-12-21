@@ -49,6 +49,11 @@ class AuthController extends Controller
         if(Auth::attempt(['email' => $request->email, 'password' => $request->password])){
 
             $user = Auth::user();
+
+            if ($user->status !== 'active') {
+                Auth::logout();
+                return $this->error(__('auth.failed'), null, 403);
+            }
             
             try {
                 $user->load([

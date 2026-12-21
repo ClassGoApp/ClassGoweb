@@ -53,6 +53,11 @@ class SocialController extends Controller
 
         if (!$user) {
             // Check if a user with the same email exists
+            // Cuenta eliminada por el admin: no se recrea
+            if (User::onlyTrashed()->where('email', $socialUser->getEmail())->exists()) {
+                return redirect()->route('login')->with('error', 'Esta cuenta fue eliminada.');
+            }
+
             $existingUser = User::where('email', $socialUser->getEmail())->first();
 
             if ($existingUser) {

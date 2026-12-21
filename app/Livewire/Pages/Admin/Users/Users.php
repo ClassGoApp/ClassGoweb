@@ -49,8 +49,9 @@ class Users extends Component
         $this->role = request()->role;
         
         // Query optimizada con select específico
-        $users = User::query()
-            ->select('id', 'email', 'created_at', 'status', 'email_verified_at')
+        // Filtro "Eliminados": muestra solo usuarios con borrado suave
+        $users = ($this->filterUser === 'deleted' ? User::onlyTrashed() : User::query())
+            ->select('id', 'email', 'created_at', 'status', 'email_verified_at', 'deleted_at')
             ->with([
                 'roles:id,name', // Solo los campos necesarios
                 'profile:id,user_id,first_name,last_name,slug,image,recommend_tutor,verified_at',
@@ -71,7 +72,7 @@ class Users extends Component
                     $q->where('name', $this->role);
                 });
             })
-            ->when($this->filterUser, function ($query) {
+            ->when(in_array($this->filterUser, ['active', 'inactive']), function ($query) {
                 return $this->filterUser === 'active'
                     ? $query->active()
                     : $query->inactive();
@@ -212,12 +213,12 @@ class Users extends Component
                 }
 
                 if ($user->role == 'tutor') {
-                    $hasBookings            = $user->whereHas('bookingSlots')->exists();
+                    $hasBookings            = $user->bookingSlots()->exists();
                     $hasEnrolledCourses     =  (isActiveModule('Courses') && $user->courses()->whereHas('enrollments')->exists());
 
                     $deletableUser          = !$hasBookings && !$hasEnrolledCourses;
                 } else {
-                    $hasBookings            = $user->whereHas('bookingOrders')->exists();
+                    $hasBookings            = $user->bookingOrders()->exists();
                     $hasEnrolledCourses     = isActiveModule('Courses') && \Modules\Courses\Models\Enrollment::whereStudentId($user->id)->exists();
 
                     $deletableUser          = !$hasBookings && !$hasEnrolledCourses;
@@ -227,34 +228,12 @@ class Users extends Component
                     DB::beginTransaction();
                     Schema::disableForeignKeyConstraints();
                     try {
-                        $user->groups()->each(function ($group) {
-                            $group->userSubjects()->each(function ($userSubject) {
-                                $userSubject->slots()->delete();
-                            });
-                            $group->userSubjects()->delete();
-                        });
-                        $user->groups()->delete();
-                        $user->accountSetting()->delete();
-                        $user->identityVerification()->delete();
-                        $user->reviews()->delete();
-                        $user->address()->delete();
-                        $user->educations()->delete();
-                        $user->experiences()->delete();
-                        $user->certificates()->delete();
-                        $user->languages()->detach();
-                        $user->withdrawals()->delete();
-                        $user->userPayouts()->forceDelete();
-                        $wallet = $user->wallet;
-                        $profile = $user->profile;
-                        $wallet?->walletDetail()->delete();
-                        $wallet?->delete();
-                        $user->favouriteUsers()->detach();
-                        $user->favouriteByUsers()->detach();
-                        $profile->forceDelete();
+                        // Borrado suave: se desactiva y se oculta, sin eliminar sus datos
+                        $user->status = 'inactive';
+                        $user->save();
+                        $user->tokens()->delete();
+                        $user->fcmTokens()->delete();
                         $user->delete();
-                        if(isActiveModule('Courses') && $user->role == 'tutor') {
-                            $user->courses()->delete();
-                        }
                         DB::commit();
                         Schema::enableForeignKeyConstraints();
                         $this->dispatch(
@@ -288,6 +267,28 @@ class Users extends Component
                 );
             }
         }
+    }
+
+    #[On('restore-user')]
+    public function restoreUser($params = [])
+    {
+        if (isDemoSite()) {
+            $this->dispatch('showAlertMessage', type: 'error', title: __('general.demosite_res_title'), message: __('general.demosite_res_txt'));
+            return;
+        }
+
+        $user = User::onlyTrashed()->find($params['id'] ?? null);
+
+        if (empty($user)) {
+            $this->dispatch('showAlertMessage', type: 'error', message: __('admin/general.no_record_exists'));
+            return;
+        }
+
+        $user->restore();
+        $user->status = 'active';
+        $user->save();
+
+        $this->dispatch('showAlertMessage', type: 'success', message: 'Usuario restaurado correctamente');
     }
 
     #[On('impersonate-user')]
