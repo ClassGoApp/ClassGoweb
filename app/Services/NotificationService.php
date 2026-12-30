@@ -50,6 +50,16 @@ class NotificationService
                 ], $data);
             }
 
+            if ($type === 'passwordResetRequest') {
+                Log::warning("⚠️ Template '{$type}' no encontrado en BD para rol '{$role}', usando plantilla de restablecimiento de respaldo");
+                return $this->getPasswordResetRequestEmail([
+                    'subject' => 'Restablecer tu contraseña - ClassGo',
+                    'greeting' => 'Hola, {userName}:',
+                    'content' => '<p>Recibimos una solicitud para restablecer la contraseña de tu cuenta en ClassGo Web.</p><p>Haz clic en el siguiente botón para elegir una nueva contraseña:</p>{resetLink}<p style="margin-top:16px;color:#64748b;font-size:13px;">Este enlace es válido por 60 minutos. Si no solicitaste este cambio, puedes ignorar este correo.</p>',
+                    'button_text' => 'Restablecer contraseña',
+                ], $data);
+            }
+
             Log::error("❌ No se encontró el template '{$type}' para el rol '{$role}'");
             return null; // Devuelve null para evitar errores más adelante
         }
@@ -206,7 +216,7 @@ class NotificationService
                 'token' => $data['token'],
                 'email' => $data['userEmail'],
             ], false));
-            $btnHtml = view('components.email.button', ['btnText' => $emailTemplate['button_text'] ?? 'Restablecer contraseña', 'btnUrl' => $btnUrl]);
+            $btnHtml = view('components.email.button', ['btnText' => $emailTemplate['button_text'] ?? 'Restablecer contraseña', 'btnUrl' => $btnUrl])->render();
             $emailTemplate['content']    = Str::replace("{resetLink}", $btnHtml, $emailTemplate['content']);
         }
         return $emailTemplate;

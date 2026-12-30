@@ -58,8 +58,8 @@ Route::get('pages/{id}/iframe', [PageBuilderController::class, 'iframe'])->name(
     return $builder->renderPage('/');
 })->name('home'); */
 
-// Ruta comodín para el resto de páginas
+// Ruta comodín para el resto de páginas (nunca capturar rutas /api/* hacia middleware web/CSRF)
 Route::any('/{any}', function (Request $request) {
     $builder = new PageBuilderController();
     return $builder->renderPage($request->path());
-})->where('any', '.*')->name('pagebuilder.page');
+})->where('any', '^(?!api(?:/|$)).*')->name('pagebuilder.page');

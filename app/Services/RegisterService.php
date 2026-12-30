@@ -118,6 +118,12 @@ class RegisterService
                     'remember_token' => Str::random(60),
                 ])->save();
 
+                // Seguridad: revocar sesiones móviles y limpiar códigos OTP pendientes al restablecer clave
+                $user->tokens()->delete();
+                \Illuminate\Support\Facades\DB::table('password_reset_tokens')
+                    ->where('email', 'otp:' . strtolower($user->email))
+                    ->delete();
+
                 event(new PasswordReset($user));
             }
         );

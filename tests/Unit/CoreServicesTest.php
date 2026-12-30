@@ -436,6 +436,8 @@ class CoreServicesTest extends TestCase
         ]);
 
         $subjectId = DB::table('subjects')->insertGetId(['name' => 'Cálculo I']);
+        $acceptedDate = now('America/La_Paz')->addDays(2)->toDateString();
+        $paidDate = now('America/La_Paz')->addDays(3)->toDateString();
 
         DB::table('tutor_requests')->insert([
             [
@@ -443,7 +445,7 @@ class CoreServicesTest extends TestCase
                 'tutor_id' => $tutor->id,
                 'subject_id' => $subjectId,
                 'status' => 'accepted',
-                'current_date' => '2026-12-22',
+                'current_date' => $acceptedDate,
                 'current_time' => '14:00',
                 'current_duration' => '1 hora',
                 'note' => 'Derivadas',
@@ -457,7 +459,7 @@ class CoreServicesTest extends TestCase
                 'tutor_id' => $tutor->id,
                 'subject_id' => $subjectId,
                 'status' => 'paid',
-                'current_date' => '2026-12-23',
+                'current_date' => $paidDate,
                 'current_time' => '16:00',
                 'current_duration' => '20 min',
                 'note' => 'Integrales',
@@ -491,8 +493,8 @@ class CoreServicesTest extends TestCase
         $this->assertTrue($resolved['ok']);
         $this->assertSame($tutor->id, $resolved['tutor_id']);
         $this->assertSame(60, $resolved['duration_minutes']);
-        $this->assertSame('2026-12-22 14:00:00', $resolved['start_at']->toDateTimeString());
-        $this->assertSame('2026-12-22 15:00:00', $resolved['end_at']->toDateTimeString());
+        $this->assertSame("{$acceptedDate} 14:00:00", $resolved['start_at']->toDateTimeString());
+        $this->assertSame("{$acceptedDate} 15:00:00", $resolved['end_at']->toDateTimeString());
 
         // Protecciones de seguridad y estado
         $forbidden = $service->resolveBookingScheduleFromToken('stu_tok_accepted_1', 9999);
@@ -608,5 +610,140 @@ class CoreServicesTest extends TestCase
         $this->assertFalse(FcmService::isTopicBlockedInCurrentEnv('qa_custom_topic', 'local'));
         $this->assertFalse(FcmService::isTopicBlockedInCurrentEnv('mass_notification', 'production'));
         $this->assertFalse(FcmService::isTopicBlockedInCurrentEnv('mass_notification', 'staging'));
+    }
+
+    public function test_direct_schedule_request_auto_expires_outdated_proposals_as_rejected(): void
+    {
+        $tutor = User::create(['email' => 'tut_exp@classgo.test']);
+        $student = User::create(['email' => 'stu_exp@classgo.test']);
+        $subjectId = DB::table('subjects')->insertGetId(['name' => 'Contabilidad']);
+
+        $pastDate = now('America/La_Paz')->subMonths(4)->toDateString(); // ej. agosto
+        $futureDate = now('America/La_Paz')->addDays(2)->toDateString();
+
+        $pastPendingId = DB::table('tutor_requests')->insertGetId([
+            'student_id' => $student->id,
+            'tutor_id' => $tutor->id,
+            'subject_id' => $subjectId,
+            'status' => DirectScheduleRequestService::STATUS_PENDING,
+            'current_date' => $pastDate,
+            'current_time' => '10:00 AM - 10:20 AM',
+            'current_duration' => '20 minutos',
+            'student_token' => 'stu_exp_past_pending',
+            'tutor_token' => 'tut_exp_past_pending',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $pastAcceptedId = DB::table('tutor_requests')->insertGetId([
+            'student_id' => $student->id,
+            'tutor_id' => $tutor->id,
+            'subject_id' => $subjectId,
+            'status' => DirectScheduleRequestService::STATUS_ACCEPTED,
+            'current_date' => $pastDate,
+            'current_time' => '11:00 AM - 11:20 AM',
+            'current_duration' => '20 minutos',
+            'student_token' => 'stu_exp_past_accepted',
+            'tutor_token' => 'tut_exp_past_accepted',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $pastPaidId = DB::table('tutor_requests')->insertGetId([
+            'student_id' => $student->id,
+            'tutor_id' => $tutor->id,
+            'subject_id' => $subjectId,
+            'status' => DirectScheduleRequestService::STATUS_PAID,
+            'current_date' => $pastDate,
+            'current_time' => '12:00 PM - 12:20 PM',
+            'current_duration' => '20 minutos',
+            'student_token' => 'stu_exp_past_paid',
+            'tutor_token' => 'tut_exp_past_paid',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $futurePendingId = DB::table('tutor_requests')->insertGetId([
+            'student_id' => $student->id,
+            'tutor_id' => $tutor->id,
+            'subject_id' => $subjectId,
+            'status' => DirectScheduleRequestService::STATUS_PENDING,
+            'current_date' => $futureDate,
+            'current_time' => '15:00 - 15:40',
+            'current_duration' => '40 minutos',
+            'student_token' => 'stu_exp_future',
+            'tutor_token' => 'tut_exp_future',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $service = new DirectScheduleRequestService();
+
+        // Al listar para el tutor, caduca automáticamente las viejas en BD y solo devuelve la futura
+        $tutorList = $service->listForUser($tutor, 'tutor');
+        $this->assertCount(1, $tutorList);
+        $this->assertSame($futurePendingId, $tutorList->first()->id);
+
+        // Estados persistidos en BD: pasadas abiertas -> rejected, paid -> intacta, futura -> intacta
+        $this->assertSame(DirectScheduleRequestService::STATUS_REJECTED, DB::table('tutor_requests')->where('id', $pastPendingId)->value('status'));
+        $this->assertSame(DirectScheduleRequestService::STATUS_REJECTED, DB::table('tutor_requests')->where('id', $pastAcceptedId)->value('status'));
+        $this->assertSame(DirectScheduleRequestService::STATUS_PAID, DB::table('tutor_requests')->where('id', $pastPaidId)->value('status'));
+        $this->assertSame(DirectScheduleRequestService::STATUS_PENDING, DB::table('tutor_requests')->where('id', $futurePendingId)->value('status'));
+
+        // No permite pagar una propuesta vencida por token
+        $payAttempt = $service->resolveBookingScheduleFromToken('stu_exp_past_accepted', $student->id);
+        $this->assertFalse($payAttempt['ok']);
+        $this->assertSame(422, $payAttempt['http_status']);
+
+        // Comando artisan tutor-requests:expire ejecuta en verde
+        $this->assertSame(0, Artisan::call('tutor-requests:expire'));
+    }
+
+    public function test_google_meet_attendees_normalization_and_generarlink_passes_student_and_tutor(): void
+    {
+        $normalized = GoogleMeetService::normalizeAttendees([
+            '  Estudiante@Gmail.com ',
+            'estudiante@gmail.com',
+            'invalido',
+            '',
+            null,
+            'Tutor@ClassGo.com',
+        ]);
+        $this->assertSame([
+            ['email' => 'estudiante@gmail.com'],
+            ['email' => 'tutor@classgo.com'],
+        ], $normalized);
+
+        $tutor = User::create(['email' => 'gabriel@classgo.test']);
+        $student = User::create(['email' => 'alumno@gmail.com']);
+        $booking = (object) [
+            'tutor_id' => $tutor->id,
+            'student_id' => $student->id,
+            'start_time' => '2026-12-30 15:00:00',
+            'end_time' => '2026-12-30 15:40:00',
+        ];
+
+        $capturedTutorAttendees = null;
+        $capturedFallbackAttendees = null;
+
+        $meetMock = Mockery::mock(GoogleMeetService::class);
+        $meetMock->shouldReceive('createMeetingPorTutord')
+            ->once()
+            ->andReturnUsing(function (array $data) use (&$capturedTutorAttendees) {
+                $capturedTutorAttendees = $data['attendees'] ?? [];
+                throw new \RuntimeException('Calendar disconnected');
+            });
+        $meetMock->shouldReceive('createMeetingConCredencialesApi')
+            ->once()
+            ->andReturnUsing(function (array $data) use (&$capturedFallbackAttendees) {
+                $capturedFallbackAttendees = $data['attendees'] ?? [];
+                return 'https://meet.google.com/xyz-uvwx-yz1';
+            });
+        $this->app->instance(GoogleMeetService::class, $meetMock);
+
+        $link = (new SlotBookingService())->generarlink($booking);
+        $this->assertSame('https://meet.google.com/xyz-uvwx-yz1', $link);
+        $this->assertSame(['alumno@gmail.com'], $capturedTutorAttendees);
+        $this->assertSame(['gabriel@classgo.test', 'alumno@gmail.com'], $capturedFallbackAttendees);
     }
 }

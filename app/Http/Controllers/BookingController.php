@@ -1530,6 +1530,8 @@ class BookingController extends Controller
             abort(404, __('booking.request_not_found'));
         }
 
+        $request = app(\App\Services\DirectScheduleRequestService::class)->expireIfOutdated($request);
+
         $role = ($request->tutor_token === $token) ? 'tutor' : 'student';
 
         $student = DB::table('users')
@@ -1681,6 +1683,10 @@ class BookingController extends Controller
             ->orWhere('student_token', $token)
             ->first();
 
+        if ($tRequest) {
+            $tRequest = app(\App\Services\DirectScheduleRequestService::class)->expireIfOutdated($tRequest);
+        }
+
         if (!$tRequest || !DirectScheduleRequestService::canMutateStatus($tRequest->status)) {
             return response()->json(['success' => false, 'message' => __('booking.invalid_or_finished_request')], 422);
         }
@@ -1782,6 +1788,10 @@ class BookingController extends Controller
             ->where('tutor_token', $token)
             ->orWhere('student_token', $token)
             ->first();
+
+        if ($tRequest) {
+            $tRequest = app(\App\Services\DirectScheduleRequestService::class)->expireIfOutdated($tRequest);
+        }
 
         if (!$tRequest || !DirectScheduleRequestService::canMutateStatus($tRequest->status)) {
             return response()->json(['success' => false, 'message' => __('booking.invalid_or_finished_request')], 422);

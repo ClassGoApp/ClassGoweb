@@ -148,9 +148,39 @@ class GoogleMeetService
 
 
     /**
+     * Normaliza correos de invitados (attendees) para que Google Meet permita
+     * ingreso directo sin pedir acceso cuando coincida la cuenta de Google.
+     *
+     * @param array<int, string|null> $emails
+     * @return array<int, array{email: string}>
+     */
+    public static function normalizeAttendees(array $emails): array
+    {
+        $seen = [];
+        $attendees = [];
+
+        foreach ($emails as $raw) {
+            if (!is_string($raw)) {
+                continue;
+            }
+            $clean = strtolower(trim($raw));
+            if ($clean === '' || !filter_var($clean, FILTER_VALIDATE_EMAIL)) {
+                continue;
+            }
+            if (isset($seen[$clean])) {
+                continue;
+            }
+            $seen[$clean] = true;
+            $attendees[] = ['email' => $clean];
+        }
+
+        return $attendees;
+    }
+
+    /**
      * Crea una reunión de Google Meet en el calendario del usuario especificado.
      *
-     * @param array $meetingData Datos de la reunión (title, description, start_time, etc.)
+     * @param array $meetingData Datos de la reunión (title, description, start_time, attendees, etc.)
      * @param \App\Models\User $user El usuario (tutor) para quien se crea la reunión.
      * @return string|null El enlace a la reunión de Google Meet, o null si falla.
      */
@@ -158,10 +188,10 @@ class GoogleMeetService
     {
         $client = $this->getAuthenticatedClientForUser($user);
 
-        // --- PASO 5: Crear el evento (tu lógica original) ---
+        // --- PASO 5: Crear el evento en el calendario del tutor (entra como anfitrión) ---
         $service = new Google_Service_Calendar($client);
 
-        $event = new Google_Service_Calendar_Event([
+        $eventPayload = [
             'summary' => $meetingData['title'] ?? 'Tutoría ClassGo',
             'description' => $meetingData['description'] ?? 'Sesión de tutoría programada a través de ClassGo.',
             'start' => [
@@ -175,13 +205,25 @@ class GoogleMeetService
             'conferenceData' => [
                 'createRequest' => [
                     'conferenceSolutionKey' => ['type' => 'hangoutsMeet'],
-                    'requestId' => 'classgo-' . uniqid(), // Un ID único para la solicitud
+                    'requestId' => 'classgo-' . uniqid(),
                 ],
             ],
-        ]);
+            'guestsCanModify' => false,
+            'guestsCanInviteOthers' => false,
+        ];
+
+        $attendees = self::normalizeAttendees($meetingData['attendees'] ?? []);
+        if (!empty($attendees)) {
+            $eventPayload['attendees'] = $attendees;
+        }
+
+        $event = new Google_Service_Calendar_Event($eventPayload);
 
         $calendarId = 'primary';
-        $createdEvent = $service->events->insert($calendarId, $event, ['conferenceDataVersion' => 1]);
+        $createdEvent = $service->events->insert($calendarId, $event, [
+            'conferenceDataVersion' => 1,
+            'sendUpdates' => 'none',
+        ]);
 
         return $createdEvent->getHangoutLink();
     }
@@ -298,7 +340,7 @@ class GoogleMeetService
 
         $service = new \Google_Service_Calendar($client);
 
-        $event = new \Google_Service_Calendar_Event([
+        $eventPayload = [
             'summary' => $meetingData['title'] ?? 'Tutoría ClassGo',
             'description' => $meetingData['description'] ?? 'Sesión de tutoría programada a través de ClassGo.',
             'start' => [
@@ -315,10 +357,22 @@ class GoogleMeetService
                     'requestId' => 'classgo-' . uniqid(),
                 ],
             ],
-        ]);
+            'guestsCanModify' => false,
+            'guestsCanInviteOthers' => false,
+        ];
+
+        $attendees = self::normalizeAttendees($meetingData['attendees'] ?? []);
+        if (!empty($attendees)) {
+            $eventPayload['attendees'] = $attendees;
+        }
+
+        $event = new \Google_Service_Calendar_Event($eventPayload);
 
         $calendarId = 'primary';
-        $createdEvent = $service->events->insert($calendarId, $event, ['conferenceDataVersion' => 1]);
+        $createdEvent = $service->events->insert($calendarId, $event, [
+            'conferenceDataVersion' => 1,
+            'sendUpdates' => 'none',
+        ]);
 
         return $createdEvent->getHangoutLink();
     }

@@ -172,8 +172,13 @@ class Users extends Component
             } else {
                 $status = $params['type'] == 'active' ? 'inactive' : 'active';
                 $user = User::find($params['id']);
-                $user->status = $status;
-                $user->save();
+                if ($user) {
+                    $user->status = $status;
+                    $user->save();
+                    if ($status === 'inactive') {
+                        $user->tokens()->delete();
+                    }
+                }
                 $this->dispatch('showAlertMessage', type: 'success', title: __('general.success_title'), message: __('settings.status_updated_record'));
             }
         }

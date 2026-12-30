@@ -14,4 +14,6 @@ Schedule::command('batches:tick')->everyMinute();
 
 Schedule::command('fcm:prune-stale --days=60')->daily();
 
+Schedule::command('tutor-requests:expire')->hourly();
+
 Schedule::command('google:refresh-tokens')->monthly();

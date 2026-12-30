@@ -22,8 +22,20 @@ class AccountSettingController extends Controller
         if($id != Auth::user()->id){
             return $this->error(message: __('api.user_not_found'));
         }
-        $userService = new UserService(Auth::user());
+        $user = Auth::user();
+        $userService = new UserService($user);
         $userService->setUserPassword($request->password);
+
+        // Revocar sesiones de otros dispositivos tras cambio de contraseña (conservando el dispositivo actual)
+        $currentTokenId = $user?->currentAccessToken()?->id ?? null;
+        if ($user) {
+            $query = $user->tokens();
+            if ($currentTokenId) {
+                $query->where('id', '!=', $currentTokenId);
+            }
+            $query->delete();
+        }
+
         return $this->success(message: __('api.password_updated_successfully'));
     }
 

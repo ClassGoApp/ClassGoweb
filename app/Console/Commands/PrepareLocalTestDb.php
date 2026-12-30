@@ -67,8 +67,11 @@ class PrepareLocalTestDb extends Command
             'admin@classgo.test',
             'tutor1@classgo.test',
             'tutor2@classgo.test',
+            'tutor3@classgo.test',
             'estudiante1@classgo.test',
             'estudiante2@classgo.test',
+            'estudiante3@classgo.test',
+            'estudiante4@classgo.test',
         ];
 
         $defaultPasswordHash = Hash::make('ClassGoTest123!');
@@ -127,6 +130,16 @@ class PrepareLocalTestDb extends Command
         ], $subjectIds);
 
         $this->upsertTestUser([
+            'email' => 'tutor3@classgo.test',
+            'first_name' => 'Gabriel',
+            'last_name' => 'Tutor QA',
+            'role' => 'tutor',
+            'password' => $defaultPasswordHash,
+            'price' => 35.00,
+            'available' => 1,
+        ], $subjectIds);
+
+        $this->upsertTestUser([
             'email' => 'estudiante1@classgo.test',
             'first_name' => 'Mateo',
             'last_name' => 'Estudiante QA',
@@ -146,6 +159,26 @@ class PrepareLocalTestDb extends Command
             'available' => 0,
         ], []);
 
+        $this->upsertTestUser([
+            'email' => 'estudiante3@classgo.test',
+            'first_name' => 'Diego',
+            'last_name' => 'Estudiante QA',
+            'role' => 'student',
+            'password' => $defaultPasswordHash,
+            'price' => null,
+            'available' => 0,
+        ], []);
+
+        $this->upsertTestUser([
+            'email' => 'estudiante4@classgo.test',
+            'first_name' => 'Valeria',
+            'last_name' => 'Estudiante QA',
+            'role' => 'student',
+            'password' => $defaultPasswordHash,
+            'price' => null,
+            'available' => 0,
+        ], []);
+
         if (class_exists(\Spatie\Permission\PermissionRegistrar::class)) {
             app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
         }
@@ -158,8 +191,11 @@ class PrepareLocalTestDb extends Command
                 ['admin', 'admin@classgo.test', 'ClassGoTest123!'],
                 ['tutor', 'tutor1@classgo.test', 'ClassGoTest123!'],
                 ['tutor', 'tutor2@classgo.test', 'ClassGoTest123!'],
+                ['tutor', 'tutor3@classgo.test', 'ClassGoTest123!'],
                 ['student', 'estudiante1@classgo.test', 'ClassGoTest123!'],
                 ['student', 'estudiante2@classgo.test', 'ClassGoTest123!'],
+                ['student', 'estudiante3@classgo.test', 'ClassGoTest123!'],
+                ['student', 'estudiante4@classgo.test', 'ClassGoTest123!'],
             ]
         );
 

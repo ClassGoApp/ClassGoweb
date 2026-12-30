@@ -23,6 +23,14 @@ class DirectScheduleRequestService
     public const STATUS_PAID = 'paid';
     public const STATUS_REJECTED = 'rejected';
 
+    /** Estados abiertos sujetos a caducidad automática cuando su fecha/hora ya pasó. */
+    public const EXPIRABLE_STATUSES = [
+        self::STATUS_PENDING,
+        self::STATUS_COUNTERED_BY_TUTOR,
+        self::STATUS_COUNTERED_BY_STUDENT,
+        self::STATUS_ACCEPTED,
+    ];
+
     /** Estados cerrados donde no se permite aceptar, rechazar ni contraofertar. */
     public const NON_MUTABLE_STATUSES = [
         self::STATUS_REJECTED,
@@ -90,12 +98,117 @@ class DirectScheduleRequestService
     }
 
     /**
+     * Determina si una solicitud flexible abierta ya pasó de fecha/hora acordada.
+     * Nunca caduca solicitudes ya pagadas (`paid`) ni ya rechazadas (`rejected`).
+     */
+    public static function isRowExpired(object $row, ?Carbon $now = null, int $graceMinutes = 15): bool
+    {
+        $status = (string) ($row->status ?? '');
+        if (!in_array($status, self::EXPIRABLE_STATUSES, true)) {
+            return false;
+        }
+
+        $tz = 'America/La_Paz';
+        $referenceNow = $now ? $now->copy()->setTimezone($tz) : Carbon::now($tz);
+
+        $schedule = SlotBookingService::normalizeTutorRequestSchedule(
+            $row->current_date ?? null,
+            $row->current_time ?? null,
+            $row->current_duration ?? null
+        );
+
+        if ($schedule['start_at'] instanceof Carbon) {
+            $startAt = Carbon::parse($schedule['start_at']->format('Y-m-d H:i:s'), $tz);
+            return $referenceNow->greaterThan($startAt->copy()->addMinutes($graceMinutes));
+        }
+
+        if (!empty($row->current_date)) {
+            try {
+                return Carbon::parse((string) $row->current_date, $tz)->endOfDay()->lt($referenceNow);
+            } catch (\Throwable $e) {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Marca automáticamente como `rejected` (estado cerrado existente, 100% compatible con apps previas)
+     * todas las solicitudes abiertas cuya fecha/hora ya quedó en el pasado.
+     */
+    public function expireOutdatedRequests(?int $userId = null, ?Carbon $now = null, int $graceMinutes = 15): int
+    {
+        if (!Schema::hasTable('tutor_requests')) {
+            return 0;
+        }
+
+        $query = DB::table('tutor_requests')
+            ->whereIn('status', self::EXPIRABLE_STATUSES);
+
+        if ($userId !== null) {
+            $query->where(function ($q) use ($userId) {
+                $q->where('tutor_id', $userId)
+                    ->orWhere('student_id', $userId);
+            });
+        }
+
+        $rows = $query->get(['id', 'status', 'current_date', 'current_time', 'current_duration']);
+        $expiredIds = [];
+
+        foreach ($rows as $row) {
+            if (self::isRowExpired($row, $now, $graceMinutes)) {
+                $expiredIds[] = (int) $row->id;
+            }
+        }
+
+        if (empty($expiredIds)) {
+            return 0;
+        }
+
+        return DB::table('tutor_requests')
+            ->whereIn('id', $expiredIds)
+            ->whereIn('status', self::EXPIRABLE_STATUSES)
+            ->update([
+                'status' => self::STATUS_REJECTED,
+                'updated_at' => now(),
+            ]);
+    }
+
+    /**
+     * Valida una fila individual: si ya venció por fecha/hora, la cierra en BD y actualiza el objeto en memoria.
+     */
+    public function expireIfOutdated(object $row, ?Carbon $now = null, int $graceMinutes = 15): object
+    {
+        if (!self::isRowExpired($row, $now, $graceMinutes)) {
+            return $row;
+        }
+
+        if (!empty($row->id)) {
+            DB::table('tutor_requests')
+                ->where('id', $row->id)
+                ->whereIn('status', self::EXPIRABLE_STATUSES)
+                ->update([
+                    'status' => self::STATUS_REJECTED,
+                    'updated_at' => now(),
+                ]);
+        }
+
+        $row->status = self::STATUS_REJECTED;
+
+        return $row;
+    }
+
+    /**
      * Lista solicitudes directas desde BD para Web y App Móvil (elimina dependencia de SharedPreferences).
      *
      * Nunca expone el token privado de la contraparte.
      */
     public function listForUser(User $user, ?string $role = null, bool $onlyActionable = false): Collection
     {
+        // Caducar primero cualquier solicitud vencida del usuario para mantener la BD y las bandejas limpias
+        $this->expireOutdatedRequests((int) $user->id);
+
         $resolvedRole = $role;
         if ($resolvedRole === null) {
             $resolvedRole = $user->hasRole('tutor') ? 'tutor' : 'student';
@@ -257,6 +370,8 @@ class DirectScheduleRequestService
                 'message' => 'La solicitud directa no existe.',
             ];
         }
+
+        $row = $this->expireIfOutdated($row);
 
         if ((int) $row->student_id !== $studentId) {
             return [

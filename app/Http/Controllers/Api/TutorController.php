@@ -34,7 +34,7 @@ class TutorController extends Controller
         $token = request()->bearerToken();
         $sanctumToken = PersonalAccessToken::findToken($token) ?? null;
 
-        if (!empty($sanctumToken) && $sanctumToken->expires_at && Carbon::parse($sanctumToken->expires_at)->isFuture()) {
+        if (!empty($sanctumToken) && (is_null($sanctumToken->expires_at) || Carbon::parse($sanctumToken->expires_at)->isFuture())) {
             $this->middleware('auth:sanctum');
         }
     }

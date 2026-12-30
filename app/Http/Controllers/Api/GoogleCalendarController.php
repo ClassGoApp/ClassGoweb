@@ -218,26 +218,51 @@ class GoogleCalendarController extends Controller
                                     }
                                 }
                                 
+                                // Preservar refresh_token previo si Google no reenvió uno nuevo
+                                $userService = new \App\Services\UserService($user);
+                                $existingRaw = \App\Models\AccountSetting::where('user_id', $user->id)
+                                    ->where('meta_key', 'google_access_token')
+                                    ->value('meta_value');
+                                if (is_string($existingRaw)) {
+                                    $existingRaw = json_decode($existingRaw, true);
+                                }
+                                $existingToken = (is_array($existingRaw) && isset($existingRaw['data'])) ? $existingRaw['data'] : $existingRaw;
+                                if (empty($tokenInfo['refresh_token']) && is_array($existingToken) && !empty($existingToken['refresh_token'])) {
+                                    $tokenInfo['refresh_token'] = $existingToken['refresh_token'];
+                                }
+
+                                if (empty($tokenInfo['refresh_token'])) {
+                                    Log::warning('Google Calendar callback sin refresh_token', ['user_id' => $userId]);
+                                    if ($isMobile) {
+                                        return redirect()->away(self::mobileRedirectUrl('calendar-error', [
+                                            'error' => 'no_refresh_token',
+                                        ]));
+                                    }
+                                    return redirect()->route('tutor.profile.personal-details')
+                                        ->with('error', 'Google no otorgó permiso permanente. Vuelve a intentar aceptando el acceso.');
+                                }
+
                                 Log::info('💾 Token obtenido, guardando...', [
                                     'user_id' => $userId,
-                                    'has_access_token' => isset($tokenInfo['access_token'])
+                                    'has_access_token' => isset($tokenInfo['access_token']),
+                                    'has_refresh_token' => !empty($tokenInfo['refresh_token']),
                                 ]);
-                                
-                                // Guardar token en account settings
-                                $userService = new \App\Services\UserService($user);
+
+                                // Guardar token y LIMPIAR bandera histórica google_calendar_needs_reconnect (Historia 2)
                                 $userService->setAccountSetting('google_access_token', $tokenInfo);
-                                
+                                $userService->setAccountSetting('google_calendar_needs_reconnect', null);
+
                                 // Obtener información del calendario primario
                                 $client->setAccessToken($tokenInfo);
                                 $service = new \Google\Service\Calendar($client);
                                 $calendar = $service->calendarList->get('primary');
-                                
+
                                 $calendarInfo = [
                                     'id' => $calendar->getId(),
                                     'summary' => $calendar->getSummary(),
                                     'minutes' => 30
                                 ];
-                                
+
                                 $userService->setAccountSetting('google_calendar_info', $calendarInfo);
                                 
                                 Log::info('✅ Google Calendar conectado exitosamente', [
@@ -369,9 +394,10 @@ class GoogleCalendarController extends Controller
             $client = new \Google\Client($clientCredentials);
             $tokenInfo = $client->fetchAccessTokenWithAuthCode($code);
             
-            // Guardar token en account settings
+            // Guardar token en account settings y limpiar bandera de reconexión
             $userService = new UserService($user);
             $userService->setAccountSetting('google_access_token', $tokenInfo);
+            $userService->setAccountSetting('google_calendar_needs_reconnect', null);
             
             // Obtener información del calendario primario
             $client->setAccessToken($tokenInfo);
@@ -565,9 +591,10 @@ class GoogleCalendarController extends Controller
             $user = Auth::user();
             $userService = new UserService($user);
             
-            // Eliminar tokens y configuración
+            // Eliminar tokens, configuración y bandera de reconexión
             $userService->setAccountSetting('google_access_token', null);
             $userService->setAccountSetting('google_calendar_info', null);
+            $userService->setAccountSetting('google_calendar_needs_reconnect', null);
 
             return response()->json([
                 'success' => true,
@@ -746,6 +773,7 @@ class GoogleCalendarController extends Controller
 
             $userService = new UserService($user);
             $userService->setAccountSetting('google_access_token', $tokenInfo);
+            $userService->setAccountSetting('google_calendar_needs_reconnect', null);
             $userService->setAccountSetting('google_calendar_info', $calendarInfo);
 
             Log::info('Google Calendar conectado desde SDK nativo', [

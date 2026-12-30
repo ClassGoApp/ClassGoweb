@@ -50,6 +50,8 @@ use App\Http\Controllers\Api\AttachmentController;
 Route::post('login',                                            [AuthController::class,'login']);
 Route::post('register',                                         [AuthController::class,'register']);
 Route::post('forget-password',                                  [AuthController::class,'resetEmailPassword']);
+Route::post('password/send-code',                               [AuthController::class,'sendPasswordResetCode'])->middleware('throttle:5,1');
+Route::post('password/reset-with-code',                         [AuthController::class,'resetPasswordWithCode'])->middleware('throttle:10,1');
 Route::get('recommended-tutors',                                [TutorController::class,'getRecommendedTutors']);
 Route::get('find-tutors',                                       [TutorController::class,'findTutots']);
 Route::get('verified-tutors',                                   [TutorController::class, 'getVerifiedTutorsWithSubjects']);
@@ -106,6 +108,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('send-message/{recipientId}',                   [StudentController::class,'sendMessage']);
     Route::post('resend-email',                                  [AuthController::class,'resendEmail']);
     Route::post('logout',                                       [AuthController::class,'logout']);
+    Route::get('session/status',                                [AuthController::class,'sessionStatus']);
     Route::apiResource('favourite-tutors',                      FavouriteTutorController::class)->only('index', 'update');
     Route::post('profile-settings/{id}',                        [ProfileController::class,'updateProfile']);
     Route::get('profile-settings/{id}',                         [ProfileController::class,'getProfile']);

@@ -327,12 +327,7 @@ class GoogleAuthController extends Controller
             // Asegurar que el campo available_for_tutoring esté disponible
             $user->available_for_tutoring = $user->available_for_tutoring ?? true;
 
-            // Conservar sesiones multidispositivo activas (ej. celular + tablet); solo podar expirados y excedentes (>5)
-            $user->tokens()
-                ->where('name', 'lernen')
-                ->whereNotNull('expires_at')
-                ->where('expires_at', '<', now())
-                ->delete();
+            // Sesión móvil permanente (sin caducidad de 7 días); conserva hasta 5 dispositivos activos por cuenta
             $keepTokenIds = $user->tokens()
                 ->where('name', 'lernen')
                 ->orderByDesc('id')
@@ -345,8 +340,8 @@ class GoogleAuthController extends Controller
                     ->delete();
             }
 
-            // Crear token de acceso para la API (con nombre lernen para coincidir con login normal)
-            $token = $user->createToken('lernen', ['*'], now()->addDays(7))->plainTextToken;
+            // Crear token de acceso permanente para la API (mismo nombre lernen que login normal)
+            $token = $user->createToken('lernen', ['*'], null)->plainTextToken;
 
             // Verificar si necesita completar perfil
             $profile = (new ProfileService($user->id))->getUserProfile();

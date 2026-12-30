@@ -276,11 +276,18 @@ public function getSlotBookingsTutor(): Collection
             'duration' => $durationInMinutes,
         ];
 
-        $user = User::find($tutoria->tutor_id);
+        $user = !empty($tutoria->tutor_id) ? User::find($tutoria->tutor_id) : null;
+        $student = !empty($tutoria->student_id) ? User::find($tutoria->student_id) : null;
 
         if ($user) {
             try {
-                $link = $googlemeetservice->createMeetingPorTutord($meetingData, $user);
+                // En el calendario del tutor: el tutor es anfitrión y el estudiante va como attendee (auto-ingreso)
+                $tutorMeetingData = $meetingData;
+                if (!empty($student?->email)) {
+                    $tutorMeetingData['attendees'] = [$student->email];
+                }
+
+                $link = $googlemeetservice->createMeetingPorTutord($tutorMeetingData, $user);
                 if (!empty($link)) {
                     return $link;
                 }
@@ -294,8 +301,15 @@ public function getSlotBookingsTutor(): Collection
         }
 
         // Regla D3: Fallback con enlace Meet único por evento (NUNCA una sala fija compartida)
+        // Incluye a ambos (tutor + estudiante) como attendees para que ninguno quede bloqueado afuera
         try {
-            $fallbackLink = $googlemeetservice->createMeetingConCredencialesApi($meetingData);
+            $fallbackMeetingData = $meetingData;
+            $fallbackMeetingData['attendees'] = array_values(array_filter([
+                $user?->email,
+                $student?->email,
+            ]));
+
+            $fallbackLink = $googlemeetservice->createMeetingConCredencialesApi($fallbackMeetingData);
             if (!empty($fallbackLink)) {
                 Log::info('SlotBookingService::generarlink creado con cuenta corporativa de respaldo', [
                     'tutor_id' => $tutoria->tutor_id,

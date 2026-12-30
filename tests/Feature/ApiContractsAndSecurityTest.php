@@ -55,6 +55,7 @@ class ApiContractsAndSecurityTest extends TestCase
             $table->id();
             $table->string('email')->unique();
             $table->string('password');
+            $table->tinyInteger('status')->default(1);
             $table->timestamp('email_verified_at')->nullable();
             $table->string('fcm_token')->nullable();
             $table->boolean('available_for_tutoring')->default(0);
@@ -204,6 +205,12 @@ class ApiContractsAndSecurityTest extends TestCase
             $table->timestamp('last_used_at')->nullable();
             $table->timestamp('expires_at')->nullable();
             $table->timestamps();
+        });
+
+        $schema->create('password_reset_tokens', function (Blueprint $table) {
+            $table->string('email')->primary();
+            $table->string('token');
+            $table->timestamp('created_at')->nullable();
         });
 
         DB::table('roles')->insert([
@@ -777,5 +784,169 @@ class ApiContractsAndSecurityTest extends TestCase
             ->getJson('/api/tutor-requests')
             ->assertStatus(200)
             ->assertJson(['success' => true, 'role' => 'tutor']);
+    }
+
+    public function test_mobile_sessions_are_permanent_session_status_and_rescue_migration(): void
+    {
+        $activeTutor = $this->makeUser('gabriel_qa@classgo.test', 'tutor');
+        $inactiveUser = $this->makeUser('inactive_qa@classgo.test', 'student');
+        DB::table('users')->where('id', $inactiveUser->id)->update(['status' => 0]);
+
+        // 1) verifyEmail emite token permanente (expires_at = null)
+        $hash = sha1($activeTutor->email);
+        $verifyRes = $this->getJson("/api/verify-email?id={$activeTutor->id}&hash={$hash}");
+        $verifyRes->assertStatus(200)->assertJson(['status' => true]);
+        $issuedTokenRow = DB::table('personal_access_tokens')
+            ->where('tokenable_id', $activeTutor->id)
+            ->orderByDesc('id')
+            ->first();
+        $this->assertNotNull($issuedTokenRow);
+        $this->assertNull($issuedTokenRow->expires_at);
+
+        // 2) GET /api/session/status: 200 para usuario activo, 401 para sin token o cuenta inactiva
+        $this->getJson('/api/session/status')->assertStatus(401);
+
+        $this->actingAs($activeTutor, 'sanctum')
+            ->getJson('/api/session/status')
+            ->assertStatus(200)
+            ->assertJson([
+                'ok' => true,
+                'user_id' => $activeTutor->id,
+                'role' => 'tutor',
+                'active' => true,
+            ]);
+
+        $this->actingAs($inactiveUser, 'sanctum')
+            ->getJson('/api/session/status')
+            ->assertStatus(401)
+            ->assertJson(['ok' => false, 'code' => 'account_inactive']);
+
+        // 3) Simular caso real de Gabriel (token de 7 días vencido) y correr migración de rescate
+        $expiredActive = $activeTutor->createToken('lernen', ['*'], now()->subDays(3));
+        $expiredInactive = $inactiveUser->createToken('lernen', ['*'], now()->subDays(3));
+
+        $migration = require base_path('database/migrations/2026_12_29_000001_extend_active_mobile_sanctum_tokens.php');
+        $migration->up();
+
+        $this->assertNull(
+            DB::table('personal_access_tokens')->where('id', $expiredActive->accessToken->id)->value('expires_at')
+        );
+        $this->assertNotNull(
+            DB::table('personal_access_tokens')->where('id', $expiredInactive->accessToken->id)->value('expires_at')
+        );
+    }
+
+    public function test_google_calendar_status_recovers_after_clearing_needs_reconnect(): void
+    {
+        $tutor = $this->makeUser('gabriel_cal@classgo.test', 'tutor');
+
+        // Simular tutor antiguo con bandera needs_reconnect atascada
+        AccountSetting::create([
+            'user_id' => $tutor->id,
+            'meta_key' => 'google_calendar_needs_reconnect',
+            'meta_value' => ['needs_reconnect' => true, 'reason' => 'invalid_grant'],
+        ]);
+        AccountSetting::create([
+            'user_id' => $tutor->id,
+            'meta_key' => 'google_access_token',
+            'meta_value' => ['access_token' => 'fresh_acc', 'refresh_token' => 'fresh_ref'],
+        ]);
+
+        // Antes de limpiar bandera -> needs_reconnect
+        $this->actingAs($tutor, 'sanctum')
+            ->getJson('/api/google-calendar/status')
+            ->assertStatus(200)
+            ->assertJson([
+                'success' => true,
+                'data' => [
+                    'connected' => false,
+                    'status' => 'needs_reconnect',
+                    'needs_reconnect' => true,
+                ],
+            ]);
+
+        // Al reconectar (UserService limpia google_calendar_needs_reconnect = null) -> status pasa a ok
+        $userService = new \App\Services\UserService($tutor);
+        $userService->setAccountSetting('google_calendar_needs_reconnect', null);
+
+        $this->actingAs($tutor, 'sanctum')
+            ->getJson('/api/google-calendar/status')
+            ->assertStatus(200)
+            ->assertJson([
+                'success' => true,
+                'data' => [
+                    'connected' => true,
+                    'status' => 'ok',
+                    'needs_reconnect' => false,
+                ],
+            ]);
+    }
+
+    public function test_in_app_password_reset_with_6_digit_code_updates_password_and_revokes_tokens(): void
+    {
+        Mail::fake();
+
+        $user = $this->makeUser('reset_inapp@classgo.test', 'student');
+        $oldToken = $user->createToken('lernen', ['*'], null);
+        $otpKey = 'otp:' . strtolower($user->email);
+
+        // 1) Solicitar código de 6 dígitos (usa llave separada otp: para no chocar con Web)
+        $this->postJson('/api/password/send-code', ['email' => $user->email])
+            ->assertStatus(200)
+            ->assertJson(['success' => true, 'expires_in_minutes' => 15]);
+
+        $this->assertDatabaseHas('password_reset_tokens', ['email' => $otpKey]);
+
+        // Simular que Web también pidió un enlace al mismo tiempo: NO debe pisar el código móvil
+        DB::table('password_reset_tokens')->insert([
+            'email' => $user->email,
+            'token' => \Illuminate\Support\Facades\Hash::make('web-link-token-64chars'),
+            'created_at' => now(),
+        ]);
+
+        // Reemplazar hash OTP por un código conocido para verificar flujo exacto
+        DB::table('password_reset_tokens')
+            ->where('email', $otpKey)
+            ->update(['token' => \Illuminate\Support\Facades\Hash::make('482913'), 'created_at' => now()]);
+
+        // 2) Código incorrecto -> 422
+        $this->postJson('/api/password/reset-with-code', [
+            'email' => $user->email,
+            'code' => '000000',
+            'password' => 'NuevaClave123!',
+            'password_confirmation' => 'NuevaClave123!',
+        ])->assertStatus(422)->assertJson(['success' => false]);
+
+        // 3) Código expirado (>15 min) -> 422
+        DB::table('password_reset_tokens')
+            ->where('email', $otpKey)
+            ->update(['created_at' => now()->subMinutes(20)]);
+
+        $this->postJson('/api/password/reset-with-code', [
+            'email' => $user->email,
+            'code' => '482913',
+            'password' => 'NuevaClave123!',
+            'password_confirmation' => 'NuevaClave123!',
+        ])->assertStatus(422)->assertJson(['success' => false]);
+
+        // 4) Código vigente -> 200, actualiza password, limpia ambos tokens (OTP + Web) y revoca sesiones
+        DB::table('password_reset_tokens')->insert([
+            'email' => $otpKey,
+            'token' => \Illuminate\Support\Facades\Hash::make('482913'),
+            'created_at' => now(),
+        ]);
+
+        $this->postJson('/api/password/reset-with-code', [
+            'email' => $user->email,
+            'code' => '482913',
+            'password' => 'NuevaClave123!',
+            'password_confirmation' => 'NuevaClave123!',
+        ])->assertStatus(200)->assertJson(['success' => true]);
+
+        $user->refresh();
+        $this->assertTrue(\Illuminate\Support\Facades\Hash::check('NuevaClave123!', $user->password));
+        $this->assertDatabaseMissing('password_reset_tokens', ['email' => $otpKey]);
+        $this->assertDatabaseMissing('password_reset_tokens', ['email' => $user->email]);
+        $this->assertDatabaseMissing('personal_access_tokens', ['id' => $oldToken->accessToken->id]);
     }
 }

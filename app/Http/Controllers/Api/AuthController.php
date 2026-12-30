@@ -117,12 +117,7 @@ class AuthController extends Controller
             }
 
 
-            // Conservar sesiones multidispositivo activas (ej. celular + tablet); solo podar expirados y excedentes (>5)
-            $user->tokens()
-                ->where('name', 'lernen')
-                ->whereNotNull('expires_at')
-                ->where('expires_at', '<', now())
-                ->delete();
+            // Sesión móvil permanente (sin caducidad de 7 días); conserva hasta 5 dispositivos activos por cuenta
             $keepTokenIds = $user->tokens()
                 ->where('name', 'lernen')
                 ->orderByDesc('id')
@@ -134,7 +129,7 @@ class AuthController extends Controller
                     ->whereNotIn('id', $keepTokenIds)
                     ->delete();
             }
-            $success['token']   =  $user->createToken('lernen', ['*'], now()->addDays(7))->plainTextToken;
+            $success['token']   =  $user->createToken('lernen', ['*'], null)->plainTextToken;
             
             $success['user']    =  new UserResource($user);
             if (!empty($user->email_verified_at)) {
@@ -210,15 +205,200 @@ class AuthController extends Controller
     }
 
     /**
+     * Historia 5: Envía código numérico de 6 dígitos para restablecer contraseña 100% dentro de la app.
+     */
+    public function sendPasswordResetCode(Request $request)
+    {
+        if (isDemoSite()) {
+            return $this->error(data: null, message: __('general.demosite_res_txt'), code: Response::HTTP_FORBIDDEN);
+        }
+
+        $validated = $request->validate([
+            'email' => 'required|email',
+        ]);
+
+        $email = strtolower(trim($validated['email']));
+        $user = \App\Models\User::whereRaw('LOWER(email) = ?', [$email])->first();
+
+        if ($user) {
+            $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+            $expiresInMinutes = 15;
+            $otpKey = 'otp:' . strtolower($user->email);
+
+            \Illuminate\Support\Facades\DB::table('password_reset_tokens')->updateOrInsert(
+                ['email' => $otpKey],
+                [
+                    'token' => \Illuminate\Support\Facades\Hash::make($code),
+                    'created_at' => now(),
+                ]
+            );
+
+            $profile = \Illuminate\Support\Facades\DB::table('profiles')
+                ->where('user_id', $user->id)
+                ->first(['first_name', 'last_name']);
+            $userName = trim(($profile->first_name ?? '') . ' ' . ($profile->last_name ?? ''));
+            if ($userName === '') {
+                $userName = $user->name ?: 'usuario';
+            }
+
+            try {
+                \Illuminate\Support\Facades\Mail::send(
+                    [
+                        'html' => 'emails.password-reset-code',
+                        'text' => 'emails.password-reset-code-text',
+                    ],
+                    [
+                        'userName' => $userName,
+                        'userEmail' => $user->email,
+                        'code' => $code,
+                        'expiresInMinutes' => $expiresInMinutes,
+                    ],
+                    function ($message) use ($user) {
+                        $message->to($user->email)
+                            ->subject('Tu código para restablecer contraseña - ClassGo');
+                        $message->getHeaders()->addTextHeader('X-Auto-Response-Suppress', 'OOF, AutoReply');
+                    }
+                );
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error('sendPasswordResetCode mail error', [
+                    'user_id' => $user->id,
+                    'error' => $e->getMessage(),
+                ]);
+
+                return response()->json([
+                    'success' => false,
+                    'message' => 'No se pudo enviar el correo en este momento. Intenta nuevamente.',
+                ], 500);
+            }
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Si el correo está registrado, enviamos un código de 6 dígitos a tu bandeja.',
+            'expires_in_minutes' => 15,
+        ]);
+    }
+
+    /**
+     * Historia 5: Valida el código de 6 dígitos y actualiza la contraseña 100% dentro de la app.
+     */
+    public function resetPasswordWithCode(Request $request)
+    {
+        if (isDemoSite()) {
+            return $this->error(data: null, message: __('general.demosite_res_txt'), code: Response::HTTP_FORBIDDEN);
+        }
+
+        $validated = $request->validate([
+            'email' => 'required|email',
+            'code' => 'required|digits:6',
+            'password' => 'required|string|min:8|confirmed',
+        ]);
+
+        $email = strtolower(trim($validated['email']));
+        $user = \App\Models\User::whereRaw('LOWER(email) = ?', [$email])->first();
+
+        if (!$user) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Código inválido o expirado.',
+            ], 422);
+        }
+
+        $otpKey = 'otp:' . strtolower($user->email);
+        $record = \Illuminate\Support\Facades\DB::table('password_reset_tokens')
+            ->where('email', $otpKey)
+            ->first();
+
+        if (!$record || empty($record->created_at)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Código inválido o expirado. Solicita uno nuevo.',
+            ], 422);
+        }
+
+        $createdAt = \Carbon\Carbon::parse($record->created_at);
+        if ($createdAt->lt(now()->subMinutes(15))) {
+            \Illuminate\Support\Facades\DB::table('password_reset_tokens')
+                ->where('email', $otpKey)
+                ->delete();
+
+            return response()->json([
+                'success' => false,
+                'message' => 'El código expiró. Solicita un código nuevo.',
+            ], 422);
+        }
+
+        if (!\Illuminate\Support\Facades\Hash::check($validated['code'], $record->token)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'El código ingresado no es correcto. Si pediste otro código, usa el correo más reciente.',
+            ], 422);
+        }
+
+        $user->password = \Illuminate\Support\Facades\Hash::make($validated['password']);
+        $user->save();
+
+        \Illuminate\Support\Facades\DB::table('password_reset_tokens')
+            ->whereIn('email', [$otpKey, $user->email, strtolower($user->email)])
+            ->delete();
+
+        // Seguridad: revocar sesiones previas en otros dispositivos tras restablecer contraseña
+        $user->tokens()->delete();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Contraseña actualizada correctamente. Ya puedes iniciar sesión.',
+        ]);
+    }
+
+    /**
      *  Logout
      *  @return \Illuminate\Http\Response
      */
 
     public function logout(Request $request) {
-       $response = $request->user()->currentAccessToken()->delete();
-        if($response){
-            return $this->success(message: __('api.user_logout_successfully'));
+       $currentToken = $request->user()?->currentAccessToken();
+       if ($currentToken && method_exists($currentToken, 'delete')) {
+           $currentToken->delete();
+       }
+       return $this->success(message: __('api.user_logout_successfully'));
+    }
+
+    /**
+     * Verifica de forma ligera si la sesión móvil sigue vigente y la cuenta está activa.
+     * Usado por SessionGuard al arrancar la app (nunca cierra sesión por error de red, solo 401).
+     */
+    public function sessionStatus(Request $request)
+    {
+        $user = $request->user();
+        if (!$user) {
+            return response()->json([
+                'ok' => false,
+                'message' => 'Unauthenticated.',
+            ], Response::HTTP_UNAUTHORIZED);
         }
+
+        $rawStatus = \Illuminate\Support\Facades\DB::table('users')
+            ->where('id', $user->id)
+            ->value('status');
+        if ($rawStatus !== null && (int) $rawStatus === 0) {
+            $currentToken = $user->currentAccessToken();
+            if ($currentToken && method_exists($currentToken, 'delete')) {
+                $currentToken->delete();
+            }
+            return response()->json([
+                'ok' => false,
+                'code' => 'account_inactive',
+                'message' => 'Cuenta inactiva.',
+            ], Response::HTTP_UNAUTHORIZED);
+        }
+
+        return response()->json([
+            'ok' => true,
+            'user_id' => (int) $user->id,
+            'role' => $user->hasRole('tutor') ? 'tutor' : ($user->hasRole('admin') ? 'admin' : 'student'),
+            'active' => true,
+        ]);
     }
 
     public function updateFcmToken(Request $request)
@@ -319,8 +499,8 @@ class AuthController extends Controller
             $user->email_verified_at = now();
             $user->save();
         }
-        // Generar token de acceso
-        $token = $user->createToken('classgoapp', ['*'], now()->addDays(7))->plainTextToken;
+        // Generar token de acceso permanente (móvil)
+        $token = $user->createToken('classgoapp', ['*'], null)->plainTextToken;
         return response()->json([
             'status' => true,
             'token' => $token,

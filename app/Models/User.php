@@ -319,7 +319,12 @@ class User extends Authenticatable implements MustVerifyEmail, CanResetPasswordC
 
     public function sendPasswordResetNotification($token)
     {
-        dispatch(new SendNotificationJob('passwordResetRequest', $this, ['token' => $token, 'userEmail' => $this->email, 'userName' => $this->profile->full_name]));
+        $userName = $this->profile?->full_name ?: ($this->name ?: 'usuario');
+        dispatch(new SendNotificationJob('passwordResetRequest', $this, [
+            'token' => $token,
+            'userEmail' => $this->email,
+            'userName' => $userName,
+        ]));
     }
 
     public function userWallet(): HasOne
